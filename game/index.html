@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Starfall Odyssey — Explore · Discover · Conquer</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="game">
+  <canvas id="cv" width="1280" height="720"></canvas>
+
+  <!-- Top HUD -->
+  <div id="hud" class="hidden">
+    <div class="hud-chip"><span class="hud-ico">⛽</span><div><div class="hud-label">Fuel</div><div class="hud-value" id="hudFuel">100 / 100</div><div class="bar"><div class="bar-fill fuel" id="hudFuelBar"></div></div></div></div>
+    <div class="hud-chip"><span class="hud-ico">🛡</span><div><div class="hud-label">Hull</div><div class="hud-value" id="hudHull">100 / 100</div><div class="bar"><div class="bar-fill hull" id="hudHullBar"></div></div></div></div>
+    <div class="hud-chip"><span class="hud-ico">◉</span><div><div class="hud-label">Credits</div><div class="hud-value" id="hudCredits">1,000</div></div></div>
+    <div class="hud-chip"><span class="hud-ico">◈</span><div><div class="hud-label">Signals</div><div class="hud-value" id="hudSignals">0 / 7</div></div></div>
+    <div class="hud-chip"><span class="hud-ico">📦</span><div><div class="hud-label">Cargo</div><div class="hud-value" id="hudCargo">0 / 40</div></div></div>
+    <div class="hud-spacer"></div>
+    <button class="btn btn-hud" id="btnMap">🗺 Galaxy Map</button>
+    <button class="btn btn-hud" id="btnLog">📖 Log</button>
+    <button class="btn btn-hud" id="btnInv">🎒 Inventory</button>
+    <button class="btn btn-hud" id="btnMissions">🏆 Missions</button>
+    <button class="btn btn-hud" id="btnShop">🛠 Shop</button>
+  </div>
+
+  <!-- Radar -->
+  <canvas id="radarCanvas" width="150" height="150" style="display:none"></canvas>
+
+  <!-- WASD hints -->
+  <div id="hints" class="hidden">
+    <div><b>W / ↑</b> Thrust</div>
+    <div><b>A / D</b> Turn</div>
+    <div><b>S / ↓</b> Brake</div>
+    <div><b>Click</b> Scan planet</div>
+    <div><b>E</b> Land / Explore</div>
+    <div><b>M</b> Galaxy Map</div>
+  </div>
+
+  <!-- Captain's Log dock (flight view) -->
+  <div id="logDock" class="hidden">
+    <div class="panel-head"><span>📖 Captain's Log</span><button class="btn btn-x" id="logDockToggle">–</button></div>
+    <div id="logDockEntries"></div>
+    <div class="log-total" id="logDockTotal">★ Total Discoveries: 0 / 7</div>
+  </div>
+
+  <!-- Scan results -->
+  <div id="scanPanel" class="panel hidden">
+    <div class="panel-head"><span>🔭 Scan Results</span><button class="btn btn-x" id="btnCloseScan">✕</button></div>
+    <div class="scan-body">
+      <div class="scan-name" id="scanName">Ocean World</div>
+      <div class="scan-type" id="scanType">Type: Oceanic</div>
+      <div class="scan-blurb" id="scanBlurb"></div>
+      <div class="scan-label">Resources:</div>
+      <div id="scanResources"></div>
+      <div class="scan-danger" id="scanDanger">Danger: Low</div>
+      <div class="scan-signal" id="scanSignal">◈ ANCIENT SIGNAL DETECTED — land to investigate!</div>
+    </div>
+    <div class="panel-actions">
+      <button class="btn btn-primary" id="btnExplore">Explore Planet →</button>
+      <button class="btn btn-green" id="btnAddLog">📖 Add to Log</button>
+    </div>
+  </div>
+
+  <!-- Upgrade shop -->
+  <div id="shopPanel" class="panel wide hidden">
+    <div class="panel-head"><span>🛠 Upgrade Shop</span><span class="shop-credits">◉ Credits: <b id="shopCredits">0</b></span><button class="btn btn-x" id="btnCloseShop">✕</button></div>
+    <div id="shopGrid"></div>
+    <div class="panel-sub">Upgrade Your Ship</div>
+    <div id="shopStats"></div>
+    <div class="panel-actions">
+      <button class="btn btn-primary" id="btnRefuel">⛽ Refuel</button>
+      <button class="btn btn-primary" id="btnRepair">🛡 Repair Hull</button>
+    </div>
+  </div>
+
+  <!-- Missions -->
+  <div id="missionsPanel" class="panel wide hidden">
+    <div class="panel-head"><span>🏆 Missions</span><button class="btn btn-x" id="btnCloseMissions">✕</button></div>
+    <div id="missionsList"></div>
+  </div>
+
+  <!-- Inventory -->
+  <div id="invPanel" class="panel wide hidden">
+    <div class="panel-head"><span>🎒 Inventory</span><span class="shop-credits" id="invUsed">Cargo: 0 / 40</span><button class="btn btn-x" id="btnCloseInv">✕</button></div>
+    <div id="invGrid"></div>
+    <div class="panel-actions">
+      <button class="btn btn-green" id="btnSell">Add to Cargo — Sell All</button>
+    </div>
+  </div>
+
+  <!-- Galaxy map overlay -->
+  <div id="mapOverlay" class="hidden">
+    <div class="map-head"><span>🗺 Galaxy Map</span><span class="map-hint">Click a system to explore</span><button class="btn btn-x" id="btnCloseMap">✕</button></div>
+    <div class="map-legend">
+      <span><i class="dot explored"></i>Explored</span>
+      <span><i class="dot available"></i>Available</span>
+      <span><i class="dot dangerous"></i>Dangerous</span>
+      <span><i class="dot locked"></i>Locked</span>
+    </div>
+    <div class="map-card">
+      <div class="map-sys-name" id="mapSysName">Aurora Gate</div>
+      <div class="map-state" id="mapSysState">✓ Explored</div>
+      <div class="map-sys-info" id="mapSysInfo"></div>
+      <button class="btn btn-gold" id="mapExploreBtn">Explore →</button>
+    </div>
+  </div>
+
+  <!-- Captain's Log full screen -->
+  <div id="logScreen" class="panel fullscreen hidden">
+    <div class="panel-head"><span>📖 Captain's Log</span><button class="btn btn-x" id="btnCloseLog">✕</button></div>
+    <div id="logVictory" class="log-victory hidden">◈ 7 Ancient Signals Found! — You are a true space explorer! ◈</div>
+    <div id="logScreenEntries"></div>
+    <div class="log-total big" id="logScreenTotal">Total Discoveries: 0 / 7</div>
+    <div class="bar big"><div class="bar-fill gold" id="logScreenBarFill"></div></div>
+  </div>
+
+  <!-- Surface scene bar -->
+  <div id="surfaceBar" class="hidden">
+    <span id="surfacePlanet">Planet</span>
+    <span class="surface-hint">A / D — drive rover · E or click — collect</span>
+    <button class="btn btn-primary" id="btnCollect">📦 Collect Resources</button>
+    <button class="btn" id="btnReturnOrbit">↩ Return to Orbit</button>
+  </div>
+
+  <!-- Discovery banner -->
+  <div id="banner" class="hidden">
+    <div class="banner-title" id="bannerTitle">Discovery!</div>
+    <div class="banner-sub" id="bannerSub"></div>
+    <div class="banner-reward" id="bannerReward"></div>
+  </div>
+
+  <div id="toast" class="hidden"></div>
+
+  <!-- Title screen -->
+  <div id="titleScreen">
+    <div class="title-inner">
+      <div class="title-kicker">A SURVEY EXPEDITION</div>
+      <h1 class="title-logo">STARFALL<br><span>ODYSSEY</span></h1>
+      <div class="title-tag">Explore · Discover · Conquer</div>
+      <p class="title-desc">Pilot the survey ship <b>Starfall</b> across nine star systems.
+      Scan strange worlds, land your rover, fill the Captain's Log — and find all
+      <b>7 Ancient Signals</b> before your fuel or hull runs out.</p>
+      <button class="btn btn-start" id="btnStart">▶ Start Journey</button>
+      <button class="btn" id="btnHow">? How to Play</button>
+      <div id="howto" class="hidden">
+        <b>W / ↑</b> thrust &nbsp;·&nbsp; <b>A / D</b> turn &nbsp;·&nbsp; <b>S</b> brake<br>
+        <b>Click a planet</b> to scan it · <b>E</b> to land and explore<br>
+        <b>M</b> Galaxy Map · <b>L</b> Captain's Log · <b>I</b> Inventory · <b>U</b> Shop (at an outpost)<br>
+        Sell discoveries for credits, buy upgrades, and find all 7 Ancient Signals to win.
+      </div>
+      <div class="title-foot">Starfall Odyssey · an original game · MIT</div>
+    </div>
+  </div>
+
+  <!-- Victory -->
+  <div id="victoryScreen" class="hidden">
+    <div class="end-inner">
+      <div class="end-stars">★ ★ ★</div>
+      <h1 class="end-title gold">Congratulations!</h1>
+      <p class="end-sub">You found all 7 Ancient Signals!<br>A true space explorer!</p>
+      <div class="end-stats" id="victoryStats"></div>
+      <button class="btn btn-start" id="btnVictoryLog">📖 View Log</button>
+      <button class="btn" id="btnPlayAgain">↻ Play Again</button>
+    </div>
+  </div>
+
+  <!-- Game over -->
+  <div id="gameoverScreen" class="hidden">
+    <div class="end-inner">
+      <h1 class="end-title red">Game Over</h1>
+      <p class="end-sub" id="gameoverReason">Your ship has been destroyed!</p>
+      <div class="end-stats" id="gameoverStats"></div>
+      <button class="btn btn-start" id="btnRetry">↻ Try Again</button>
+      <button class="btn" id="btnMenu">Main Menu</button>
+    </div>
+  </div>
+</div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

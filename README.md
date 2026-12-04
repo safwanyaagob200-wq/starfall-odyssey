@@ -1,0 +1,75 @@
+# Starfall Odyssey
+
+[![Bounty](https://make.fun/badge/best-space-exploration-game-20261204-1200.svg)](https://make.fun/bounty/best-space-exploration-game-20261204-1200)
+[![Rank](https://make.fun/badge/best-space-exploration-game-20261204-1200/safwanyaagob200-wq/starfall-odyssey/rank.svg)](https://make.fun/bounty/best-space-exploration-game-20261204-1200)
+[![Reward](https://make.fun/badge/best-space-exploration-game-20261204-1200/safwanyaagob200-wq/starfall-odyssey/reward.svg)](https://make.fun/bounty/best-space-exploration-game-20261204-1200)
+
+**Explore · Discover · Conquer** — a 2D space exploration game, built for the
+[make.fun "Make the best space exploration game" bounty](https://make.fun/bounty/best-space-exploration-game-20261204-1200).
+
+Pilot the survey ship *Starfall* across a seeded star sector. Scan strange
+worlds, land your rover on their surfaces, catalogue alien ruins, crystals and
+lifeforms in your Captain's Log, dodge asteroid fields and radiation storms,
+trade discoveries for fuel and upgrades at outposts — and find all
+**7 Ancient Signals** hidden in the far systems before your fuel or hull runs out.
+
+## Play
+
+Serve `game/` with any static server and open `index.html` in a desktop browser:
+
+```sh
+node serve.ts   # then open http://localhost:8080
+```
+
+- **W / ↑** thrust · **A / D** or **← / →** turn · **S / ↓** brake
+- **Mouse** — click a planet to scan it, click a system on the Galaxy Map to travel
+- **E** — land / explore a scanned planet · **M** — Galaxy Map · **L** — Captain's Log
+- **I** — Inventory · **U** — Upgrade Shop (at a station) · **Esc** — back / pause
+
+## The game
+
+- **A living sector**: 9 star systems, 30+ planets in 6 painted types —
+  ringed gas giants, ice worlds, lava worlds, ocean worlds, deserts and
+  crystal worlds — plus asteroid fields, radiation zones and fuel outposts,
+  all generated from one fixed seed so every run explores the same galaxy.
+- **Scan, land, discover**: scanning reveals a planet's type, resources and
+  danger. Landing opens a surface scene where your rover collects crystals,
+  gold, ice cores and fuel cells and uncovers artifacts, ruins and lifeforms.
+- **Captain's Log**: every discovery is written down with its date, and the
+  log tracks your progress toward the 7 Ancient Signals.
+- **Missions & challenges**: find the signals, visit a gas giant, gather
+  500 resources, discover 3 different worlds — each pays credits.
+- **Upgrade shop**: stronger hull, bigger tanks, a longer-range scanner and
+  ship stats (Speed, Shield, Cargo, Fuel Efficiency) bought with credits
+  earned from discoveries.
+- **Real stakes**: thrust burns fuel, asteroids and radiation chew your hull.
+  Run dry or break apart far from help and the run ends.
+
+## Screenshots
+
+Deterministic scenes, rendered from the game itself at 1280×720
+(`?shot=cover|map|surface|log`):
+
+1. `1-cover.jpg` — flight past the ringed giant, HUD and Captain's Log
+2. `2-map.jpg` — the Galaxy Map with system states and routes
+3. `3-surface.jpg` — surface exploration mid-discovery
+4. `4-log.jpg` — the Captain's Log, all 7 Ancient Signals found
+
+## Structure
+
+```
+game/
+  index.html        the page: canvas + UI shell
+  style.css         neon-cyan / gold interface styling
+  src/
+    rng.js          seeded random numbers (mulberry32)
+    world.js        sector generation: systems, planets, hazards, signals
+    ship.js         ship state, flight physics, upgrades
+    log.js          Captain's Log, missions, inventory
+    render.js       canvas drawing: space, planets, ship, surface, map
+    ui.js           HUD and panels (DOM): scan, shop, log, missions
+    main.js         game loop, input, screens, screenshot scenes
+main.ts             hands the game in: copies game/ + screenshots/, writes dossier.json
+```
+
+Vanilla canvas + DOM, no libraries, no network requests. Licensed MIT.

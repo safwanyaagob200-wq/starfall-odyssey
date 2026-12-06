@@ -1,884 +1,769 @@
-// render.js — every pixel Starfall Odyssey paints: the parallax starfield
-// and nebulae, the eight painted planet portraits, stations, asteroid
-// fields, the ship, surface scenes, the galaxy map and the minimap.
-// Portraits are painted once per planet into offscreen canvases, so the
-// frame loop stays cheap however detailed a world gets.
+// render.js — every canvas scene: the title vista, the spiral Galaxy
+// Map, in-system flight, planetary surfaces and the radar scope.
+// DOM panels and HUD live in ui.js; this file only paints the world.
 
-import { Rng, clamp, lerp } from './rng.js';
-import { PLANET_TYPES, systemState } from './world.js';
+import { Rng } from './rng.js';
+import { PLANET_TYPES, SYSTEM_W, SYSTEM_H, systemState } from './world.js';
+import { paintPlanetBody, drawRings } from './paint.js';
 
-const portraitCache = new Map();
-const hillCache = new Map();
+export const VIEW_W = 1280;
+export const VIEW_H = 720;
+export const SURF_W = 2600;
+export const GROUND_Y = 505;
 
-/** The deep-space backdrop: three star layers + coloured nebula clouds. */
-export function createBackdrop(seedText) {
-  const rng = new Rng(seedText + '-backdrop');
-  const layers = [];
-  const defs = [
-    { count: 240, factor: 0.18, maxR: 1.1 },
-    { count: 170, factor: 0.42, maxR: 1.6 },
-    { count: 90, factor: 0.7, maxR: 2.2 },
-  ];
-  for (const def of defs) {
-    const stars = [];
-    for (let i = 0; i < def.count; i++) {
-      stars.push({
-        x: rng.range(0, 2400),
-        y: rng.range(0, 2400),
-        r: rng.range(0.4, def.maxR),
-        tw: rng.range(0, Math.PI * 2),
-        warm: rng.chance(0.22),
-      });
+const rockVerts = new Map();
+function rockPath(ctx, rock) {
+  if (!rockVerts.has(rock.seed)) {
+    const rng = new Rng('rock-' + rock.seed);
+    const pts = [];
+    const n = 8;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const rr = rock.r * (0.72 + rng.next() * 0.4);
+      pts.push([Math.cos(a) * rr, Math.sin(a) * rr]);
     }
-    layers.push({ stars, factor: def.factor });
+    rockVerts.set(rock.seed, pts);
   }
-  const nebulaColors = ['#27356e', '#3d1e63', '#123a5e', '#4a2050', '#173a2e'];
-  const nebulas = [];
-  for (let i = 0; i < 26; i++) {
-    nebulas.push({
-      x: rng.range(0, 9000),
-      y: rng.range(0, 9000),
-      r: rng.range(500, 1300),
-      color: nebulaColors[i % nebulaColors.length],
-    });
-  }
-  return { layers, nebulas, tile: 2400 };
+  const pts = rockVerts.get(rock.seed);
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+  ctx.closePath();
 }
 
-/** Paint nebulae then the three star layers with parallax + twinkle. */
-export function drawBackdrop(ctx, backdrop, cam, w, h, t) {
-  const g = ctx.createLinearGradient(0, 0, 0, h);
-  g.addColorStop(0, '#050914');
-  g.addColorStop(0.55, '#070d24');
-  g.addColorStop(1, '#04060f');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, w, h);
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  for (const n of backdrop.nebulas) {
-    const sx = n.x - cam.x * 0.25;
-    const sy = n.y - cam.y * 0.25;
-    if (sx + n.r < 0 || sy + n.r < 0 || sx - n.r > w || sy - n.r > h) continue;
-    const rg = ctx.createRadialGradient(sx, sy, 0, sx, sy, n.r);
-    rg.addColorStop(0, n.color + '55');
-    rg.addColorStop(1, n.color + '00');
-    ctx.fillStyle = rg;
-    ctx.fillRect(sx - n.r, sy - n.r, n.r * 2, n.r * 2);
+export function drawSpaceBackdrop(ctx, camX, camY, sysId, t) {
+  const grad = ctx.createLinearGradient(0, 0, 0, VIEW_H);
+  grad.addColorStop(0, '#040818');
+  grad.addColorStop(0.55, '#071233');
+  grad.addColorStop(1, '#0a1440');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+
+  // Nebula washes, parallax 0.25.
+  const rng = new Rng('nebula-' + sysId);
+  const hues = ['#3b1d7a', '#123a7a', '#5e1d6e', '#0d4a6e'];
+  for (let i = 0; i < 5; i++) {
+    const nx = rng.range(0, SYSTEM_W);
+    const ny = rng.range(0, SYSTEM_H);
+    const nr = rng.range(420, 760);
+    const sx = nx - camX * 0.25;
+    const sy = ny - camY * 0.25;
+    if (sx < -nr || sx > VIEW_W + nr || sy < -nr || sy > VIEW_H + nr) continue;
+    const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, nr);
+    const col = hues[i % hues.length];
+    g.addColorStop(0, col + '3d');
+    g.addColorStop(1, col + '00');
+    ctx.fillStyle = g;
+    ctx.fillRect(sx - nr, sy - nr, nr * 2, nr * 2);
   }
-  ctx.restore();
-  for (const layer of backdrop.layers) {
-    const ox = -cam.x * layer.factor;
-    const oy = -cam.y * layer.factor;
-    for (const s of layer.stars) {
-      const sx = mod(s.x + ox, backdrop.tile);
-      const sy = mod(s.y + oy, backdrop.tile);
-      // Tile the plane 2x2 so the wrap never shows an edge.
-      for (let tx = -1; tx <= 1; tx++) {
-        for (let ty = -1; ty <= 1; ty++) {
-          const px = sx + tx * backdrop.tile;
-          const py = sy + ty * backdrop.tile;
-          if (px < -4 || py < -4 || px > w + 4 || py > h + 4) continue;
-          const tw = 0.65 + 0.35 * Math.sin(t * 1.7 + s.tw);
-          ctx.globalAlpha = tw;
-          ctx.fillStyle = s.warm ? '#ffd9a8' : '#cfe6ff';
-          ctx.beginPath();
-          ctx.arc(px, py, s.r, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
+
+  // Three star layers on a tile, parallax 0.4 / 0.7 / 1.
+  const layers = [
+    { f: 0.4, n: 70, s: 1.1, a: 0.5 },
+    { f: 0.7, n: 55, s: 1.7, a: 0.75 },
+    { f: 1.0, n: 40, s: 2.3, a: 1 },
+  ];
+  const TW = 1600, TH = 1100;
+  for (const layer of layers) {
+    const srng = new Rng('stars-' + sysId + '-' + layer.f);
+    ctx.fillStyle = '#dfefff';
+    for (let i = 0; i < layer.n; i++) {
+      const wx = srng.range(0, TW);
+      const wy = srng.range(0, TH);
+      let sx = (wx - camX * layer.f) % TW;
+      let sy = (wy - camY * layer.f) % TH;
+      if (sx < 0) sx += TW;
+      if (sy < 0) sy += TH;
+      const tw = 0.75 + 0.25 * Math.sin(t * 2 + i * 1.7);
+      ctx.globalAlpha = layer.a * tw;
+      ctx.fillRect(sx, sy, layer.s, layer.s);
     }
   }
   ctx.globalAlpha = 1;
 }
 
-function mod(n, m) {
-  return ((n % m) + m) % m;
-}
-
-/** A planet's cached portrait: layered paint, detail and atmosphere rim. */
-export function planetPortrait(planet) {
-  if (portraitCache.has(planet.id)) return portraitCache.get(planet.id);
-  const type = PLANET_TYPES[planet.type];
-  const r = planet.radius;
-  const pad = planet.type === 'gasgiant' ? r * 0.85 : r * 0.3;
-  const size = Math.ceil((r + pad) * 2);
-  const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
-  const x = c.getContext('2d');
-  const cx = size / 2;
-  const cy = size / 2;
-  const rng = new Rng(planet.seed);
-
-  if (planet.type === 'gasgiant') paintRing(x, cx, cy, r, rng, true);
-  // Atmosphere halo behind the disc.
-  const halo = x.createRadialGradient(cx, cy, r * 0.85, cx, cy, r * 1.28);
-  halo.addColorStop(0, type.rim + '00');
-  halo.addColorStop(0.8, type.rim + '30');
-  halo.addColorStop(1, type.rim + '00');
-  x.fillStyle = halo;
-  x.fillRect(0, 0, size, size);
-  // Body.
-  const body = x.createRadialGradient(cx - r * 0.4, cy - r * 0.45, r * 0.15, cx, cy, r * 1.05);
-  body.addColorStop(0, type.band);
-  body.addColorStop(0.55, type.base);
-  body.addColorStop(1, type.deep);
-  x.fillStyle = body;
-  x.beginPath();
-  x.arc(cx, cy, r, 0, Math.PI * 2);
-  x.fill();
-  x.save();
-  x.beginPath();
-  x.arc(cx, cy, r, 0, Math.PI * 2);
-  x.clip();
-  paintSurfaceDetail(x, planet, type, cx, cy, r, rng);
-  // Night-side shading + rim light.
-  const shade = x.createLinearGradient(cx - r, cy, cx + r, cy);
-  shade.addColorStop(0, 'rgba(255,255,255,0.20)');
-  shade.addColorStop(0.45, 'rgba(0,0,0,0)');
-  shade.addColorStop(1, 'rgba(0,0,10,0.55)');
-  x.fillStyle = shade;
-  x.fillRect(cx - r, cy - r, r * 2, r * 2);
-  x.restore();
-  // Rim glow.
-  x.strokeStyle = type.rim;
-  x.globalAlpha = 0.75;
-  x.lineWidth = 2;
-  x.beginPath();
-  x.arc(cx, cy, r - 1, 0, Math.PI * 2);
-  x.stroke();
-  x.globalAlpha = 1;
-  if (planet.type === 'gasgiant') paintRing(x, cx, cy, r, rng, false);
-  const out = { canvas: c, pad };
-  portraitCache.set(planet.id, out);
-  return out;
-}
-
-/** Per-type surface painting inside the clipped disc. */
-function paintSurfaceDetail(x, planet, type, cx, cy, r, rng) {
-  if (planet.type === 'gasgiant') {
-    // Horizontal weather bands + the great storm.
-    for (let i = 0; i < 9; i++) {
-      const by = cy - r + (i / 9) * r * 2 + rng.range(-4, 4);
-      x.fillStyle = i % 2 ? 'rgba(255,235,200,0.16)' : 'rgba(90,45,10,0.20)';
-      x.fillRect(cx - r, by, r * 2, r * rng.range(0.1, 0.22));
-    }
-    const sx = cx + r * rng.range(-0.3, 0.3);
-    const sy = cy + r * rng.range(0.05, 0.4);
-    const storm = x.createRadialGradient(sx, sy, 1, sx, sy, r * 0.3);
-    storm.addColorStop(0, 'rgba(255,120,60,0.85)');
-    storm.addColorStop(1, 'rgba(255,120,60,0)');
-    x.fillStyle = storm;
-    x.beginPath();
-    x.ellipse(sx, sy, r * 0.3, r * 0.17, 0, 0, Math.PI * 2);
-    x.fill();
-    return;
-  }
-  if (planet.type === 'ice') {
-    x.fillStyle = 'rgba(255,255,255,0.5)';
-    x.beginPath();
-    x.ellipse(cx, cy - r * 0.82, r * 0.55, r * 0.22, 0, 0, Math.PI * 2);
-    x.fill();
-    x.strokeStyle = 'rgba(70,120,180,0.5)';
-    x.lineWidth = 1.4;
-    for (let i = 0; i < 7; i++) {
-      x.beginPath();
-      let px = cx + rng.range(-r, r) * 0.8;
-      let py = cy + rng.range(-r, r) * 0.8;
-      x.moveTo(px, py);
-      for (let j = 0; j < 4; j++) {
-        px += rng.range(-r * 0.3, r * 0.3);
-        py += rng.range(-r * 0.2, r * 0.2);
-        x.lineTo(px, py);
-      }
-      x.stroke();
-    }
-    return;
-  }
-  if (planet.type === 'lava') {
-    x.fillStyle = 'rgba(0,0,0,0.35)';
-    for (let i = 0; i < 10; i++) {
-      x.beginPath();
-      x.arc(cx + rng.range(-r, r) * 0.8, cy + rng.range(-r, r) * 0.8, rng.range(3, r * 0.16), 0, Math.PI * 2);
-      x.fill();
-    }
-    x.strokeStyle = '#ffb03a';
-    x.shadowColor = '#ff7a1a';
-    x.shadowBlur = 8;
-    x.lineWidth = 2;
-    for (let i = 0; i < 6; i++) {
-      x.beginPath();
-      let px = cx + rng.range(-r, r) * 0.7;
-      let py = cy + rng.range(-r, r) * 0.7;
-      x.moveTo(px, py);
-      for (let j = 0; j < 5; j++) {
-        px += rng.range(-r * 0.35, r * 0.35);
-        py += rng.range(-r * 0.25, r * 0.25);
-        x.lineTo(px, py);
-      }
-      x.stroke();
-    }
-    x.shadowBlur = 0;
-    return;
-  }
-  if (planet.type === 'ocean') {
-    x.fillStyle = 'rgba(190,240,255,0.55)';
-    for (let i = 0; i < 5; i++) {
-      x.beginPath();
-      x.ellipse(cx + rng.range(-r, r) * 0.6, cy + rng.range(-r, r) * 0.6, rng.range(r * 0.14, r * 0.3), rng.range(r * 0.07, r * 0.14), rng.range(0, 3), 0, Math.PI * 2);
-      x.fill();
-    }
-    x.fillStyle = 'rgba(60,190,120,0.5)';
-    for (let i = 0; i < 4; i++) {
-      x.beginPath();
-      x.ellipse(cx + rng.range(-r, r) * 0.7, cy + rng.range(-r, r) * 0.7, rng.range(r * 0.1, r * 0.22), rng.range(r * 0.06, r * 0.12), rng.range(0, 3), 0, Math.PI * 2);
-      x.fill();
-    }
-    return;
-  }
-  if (planet.type === 'crystal') {
-    for (let i = 0; i < 12; i++) {
-      const px = cx + rng.range(-r, r) * 0.75;
-      const py = cy + rng.range(-r, r) * 0.75;
-      const s = rng.range(5, r * 0.22);
-      x.fillStyle = i % 2 ? 'rgba(220,190,255,0.85)' : 'rgba(140,90,255,0.8)';
-      x.beginPath();
-      x.moveTo(px, py - s);
-      x.lineTo(px + s * 0.4, py + s * 0.5);
-      x.lineTo(px - s * 0.4, py + s * 0.5);
-      x.closePath();
-      x.fill();
-    }
-    return;
-  }
-  if (planet.type === 'jungle') {
-    for (let i = 0; i < 16; i++) {
-      x.fillStyle = i % 2 ? 'rgba(20,90,40,0.5)' : 'rgba(140,255,170,0.28)';
-      x.beginPath();
-      x.arc(cx + rng.range(-r, r) * 0.8, cy + rng.range(-r, r) * 0.8, rng.range(4, r * 0.2), 0, Math.PI * 2);
-      x.fill();
-    }
-    return;
-  }
-  // desert + barren: craters and dunes.
-  for (let i = 0; i < 9; i++) {
-    const px = cx + rng.range(-r, r) * 0.78;
-    const py = cy + rng.range(-r, r) * 0.78;
-    const cr = rng.range(3, r * 0.18);
-    x.fillStyle = 'rgba(0,0,0,0.22)';
-    x.beginPath();
-    x.arc(px, py, cr, 0, Math.PI * 2);
-    x.fill();
-    x.strokeStyle = 'rgba(255,255,255,0.18)';
-    x.lineWidth = 1.2;
-    x.beginPath();
-    x.arc(px, py, cr, Math.PI * 1.05, Math.PI * 1.7);
-    x.stroke();
-  }
-  if (planet.type === 'desert') {
-    x.strokeStyle = 'rgba(120,84,30,0.4)';
-    for (let i = 0; i < 5; i++) {
-      x.beginPath();
-      x.arc(cx + rng.range(-r, r) * 0.5, cy + rng.range(-r, r) * 0.6, rng.range(r * 0.2, r * 0.45), 0.15, Math.PI * 0.6);
-      x.stroke();
-    }
-  }
-}
-
-/** A gas giant's ring, split so the disc can pass through it. */
-function paintRing(x, cx, cy, r, rng, back) {
-  x.save();
-  x.translate(cx, cy);
-  x.scale(1, 0.34);
-  const from = back ? Math.PI : 0;
-  const to = back ? Math.PI * 2 : Math.PI;
-  for (let i = 0; i < 4; i++) {
-    x.strokeStyle = `rgba(255,214,150,${0.34 - i * 0.06})`;
-    x.lineWidth = 3.5 - i * 0.6;
-    x.beginPath();
-    x.arc(0, 0, r * (1.25 + i * 0.13), from, to);
-    x.stroke();
-  }
-  x.restore();
-}
-
-/** Draw a planet in world space (ctx already camera-transformed). */
-export function drawPlanet(ctx, planet, t, opts) {
-  const { canvas, pad } = planetPortrait(planet);
-  ctx.drawImage(canvas, planet.x - planet.radius - pad, planet.y - planet.radius - pad);
-  if (opts && opts.selected) {
-    ctx.strokeStyle = 'rgba(125,249,255,0.9)';
-    ctx.lineWidth = 2;
-    const rr = planet.radius + 10 + Math.sin(t * 4) * 2.5;
-    ctx.beginPath();
-    ctx.arc(planet.x, planet.y, rr, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  if (planet.signalHere && !planet.signalTaken) {
-    const pulse = 0.5 + 0.5 * Math.sin(t * 2.6);
-    ctx.strokeStyle = `rgba(255,217,77,${0.35 + pulse * 0.4})`;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(planet.x, planet.y, planet.radius + 18 + pulse * 10, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  ctx.fillStyle = 'rgba(230,246,255,0.92)';
-  ctx.font = '600 13px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(planet.scanned ? planet.name : 'Unknown World', planet.x, planet.y + planet.radius + pad * 0.4 + 18);
-}
-
-/** The system star: a bright core with a soft corona. */
-export function drawStar(ctx, system, t) {
-  const flicker = 1 + Math.sin(t * 2.2 + system.id) * 0.05;
-  const r = system.starRadius * flicker;
-  const g = ctx.createRadialGradient(system.x, system.y, 0, system.x, system.y, r * 4.2);
-  g.addColorStop(0, system.starColor + 'cc');
-  g.addColorStop(0.25, system.starColor + '44');
-  g.addColorStop(1, system.starColor + '00');
-  ctx.fillStyle = g;
-  ctx.fillRect(system.x - r * 4.2, system.y - r * 4.2, r * 8.4, r * 8.4);
-  ctx.fillStyle = '#fff6e0';
-  ctx.beginPath();
-  ctx.arc(system.x, system.y, r * 0.55, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = system.starColor;
-  ctx.beginPath();
-  ctx.arc(system.x, system.y, r * 0.8, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-/** A ring station with blinking beacons and a glowing docking ring. */
-export function drawStation(ctx, station, t) {
+export function drawShip(ctx, x, y, angle, thrusting, t, scale = 1) {
   ctx.save();
-  ctx.translate(station.x, station.y);
-  const rot = t * 0.12;
-  ctx.rotate(rot);
-  ctx.strokeStyle = '#8fb8d8';
-  ctx.lineWidth = 7;
-  ctx.beginPath();
-  ctx.arc(0, 0, 34, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(125,249,255,0.85)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(0, 0, 44, 0, Math.PI * 2);
-  ctx.stroke();
-  for (let i = 0; i < 4; i++) {
-    const a = (i / 4) * Math.PI * 2;
-    ctx.fillStyle = '#5e7d99';
-    ctx.fillRect(Math.cos(a) * 34 - 5, Math.sin(a) * 34 - 5, 10, 10);
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.scale(scale, scale);
+  if (thrusting) {
+    const flick = 0.8 + Math.sin(t * 42) * 0.25;
+    const flame = ctx.createRadialGradient(-18, 0, 0, -18, 0, 34 * flick);
+    flame.addColorStop(0, '#bff3ff');
+    flame.addColorStop(0.35, '#37b6ffcc');
+    flame.addColorStop(1, '#0066ff00');
+    ctx.fillStyle = flame;
+    ctx.beginPath();
+    ctx.moveTo(-14, -6);
+    ctx.lineTo(-20 - 26 * flick, 0);
+    ctx.lineTo(-14, 6);
+    ctx.closePath();
+    ctx.fill();
   }
+  // Wings.
+  ctx.fillStyle = '#7f8fb3';
+  ctx.beginPath();
+  ctx.moveTo(-2, 0);
+  ctx.lineTo(-20, -19);
+  ctx.lineTo(-13, -3);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-2, 0);
+  ctx.lineTo(-20, 19);
+  ctx.lineTo(-13, 3);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#ff9f43';
+  ctx.fillRect(-19, -19, 5, 5);
+  ctx.fillRect(-19, 14, 5, 5);
+  // Fuselage.
+  const body = ctx.createLinearGradient(0, -9, 0, 9);
+  body.addColorStop(0, '#f4f8ff');
+  body.addColorStop(0.5, '#b9c8e4');
+  body.addColorStop(1, '#5f7195');
+  ctx.fillStyle = body;
+  ctx.beginPath();
+  ctx.moveTo(28, 0);
+  ctx.lineTo(6, -8);
+  ctx.lineTo(-16, -6);
+  ctx.lineTo(-18, 0);
+  ctx.lineTo(-16, 6);
+  ctx.lineTo(6, 8);
+  ctx.closePath();
+  ctx.fill();
+  // Canopy.
+  ctx.fillStyle = '#39d2ff';
+  ctx.beginPath();
+  ctx.ellipse(9, 0, 8, 4.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#dff8ff';
+  ctx.beginPath();
+  ctx.ellipse(11, -1.4, 3.4, 1.6, -0.3, 0, Math.PI * 2);
+  ctx.fill();
   ctx.restore();
+}
+
+export function drawStation(ctx, x, y, t, label) {
   ctx.save();
-  ctx.translate(station.x, station.y);
-  ctx.fillStyle = '#dfeeff';
+  ctx.translate(x, y);
+  ctx.strokeStyle = '#9fd8ff';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.arc(0, 0, 46, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = '#5f86b8';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(0, 0, 30, 0, Math.PI * 2);
+  ctx.stroke();
+  const rot = t * 0.15;
+  for (let i = 0; i < 3; i++) {
+    const a = rot + (i * Math.PI * 2) / 3;
+    ctx.strokeStyle = '#7fa8d8';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * 10, Math.sin(a) * 10);
+    ctx.lineTo(Math.cos(a) * 44, Math.sin(a) * 44);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#eaf6ff';
   ctx.beginPath();
   ctx.arc(0, 0, 11, 0, Math.PI * 2);
   ctx.fill();
-  const blink = Math.sin(t * 3.4) > 0 ? '#ffd94d' : '#7a5c10';
-  ctx.fillStyle = blink;
+  ctx.fillStyle = '#2b6cb0';
+  ctx.fillRect(-26, -64, 52, 13);
+  ctx.fillStyle = '#ffd94d';
+  const blink = Math.sin(t * 4) > 0 ? 1 : 0.15;
+  ctx.globalAlpha = blink;
   ctx.beginPath();
-  ctx.arc(0, -44, 3.4, 0, Math.PI * 2);
-  ctx.arc(44, 0, 3.4, 0, Math.PI * 2);
-  ctx.arc(0, 44, 3.4, 0, Math.PI * 2);
-  ctx.arc(-44, 0, 3.4, 0, Math.PI * 2);
+  ctx.arc(0, -56, 4, 0, Math.PI * 2);
   ctx.fill();
+  ctx.globalAlpha = 1;
+  if (label) {
+    ctx.font = 'bold 13px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffd94d';
+    ctx.fillText('O U T P O S T', 0, 74);
+  }
   ctx.restore();
-  ctx.fillStyle = 'rgba(230,246,255,0.92)';
-  ctx.font = '600 12px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(station.name, station.x, station.y + 66);
 }
 
-/** One asteroid field: seeded rocks, each slowly rotating. */
-export function drawAsteroidField(ctx, field, t) {
-  for (const rock of field.rocks) {
-    const x = field.x + rock.dx;
-    const y = field.y + rock.dy;
+export function renderFlight(ctx, game) {
+  const sys = game.currentSystem;
+  const cam = game.cam;
+  drawSpaceBackdrop(ctx, cam.x, cam.y, sys.id, game.time);
+  ctx.save();
+  ctx.translate(-cam.x, -cam.y);
+
+  // System edge frame + beacons.
+  ctx.strokeStyle = '#19c8f833';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(6, 6, SYSTEM_W - 12, SYSTEM_H - 12);
+  ctx.fillStyle = '#19c8f8';
+  const mids = [[SYSTEM_W / 2, 6], [SYSTEM_W / 2, SYSTEM_H - 6], [6, SYSTEM_H / 2], [SYSTEM_W - 6, SYSTEM_H / 2]];
+  for (const [bx, by] of mids) {
     ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(rock.phase + t * rock.spin);
-    ctx.fillStyle = '#6e675e';
-    ctx.strokeStyle = '#9a958c';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    for (let i = 0; i < rock.jag; i++) {
-      const a = (i / rock.jag) * Math.PI * 2;
-      const rr = rock.r * (0.75 + ((i * 37) % 10) / 28);
-      const px = Math.cos(a) * rr;
-      const py = Math.sin(a) * rr;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+    ctx.translate(bx, by);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillRect(-7, -7, 14, 14);
     ctx.restore();
   }
+
+  // Asteroid clusters.
+  for (const cluster of sys.clusters) {
+    for (const rock of cluster.rocks) {
+      ctx.save();
+      ctx.translate(rock.x, rock.y);
+      ctx.rotate(rock.rot + game.time * rock.vr);
+      rockPath(ctx, rock);
+      const g = ctx.createRadialGradient(-rock.r * 0.3, -rock.r * 0.3, 2, 0, 0, rock.r);
+      g.addColorStop(0, '#a89a86');
+      g.addColorStop(1, '#4c4238');
+      ctx.fillStyle = g;
+      ctx.fill();
+      ctx.strokeStyle = '#2c251e';
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Planets.
+  for (const planet of sys.planets) {
+    if (planet.type === 'gasgiant') drawRings(ctx, planet.x, planet.y, planet.radius, true);
+    paintPlanetBody(ctx, planet.x, planet.y, planet.radius, planet);
+    if (planet.type === 'gasgiant') drawRings(ctx, planet.x, planet.y, planet.radius, false);
+    if (game.scanTarget === planet && game.scanProgress > 0) {
+      ctx.strokeStyle = '#19c8f8';
+      ctx.lineWidth = 3;
+      for (let i = 0; i < 3; i++) {
+        const rr = planet.radius + 14 + i * 16 + Math.sin(game.time * 6) * 4;
+        ctx.globalAlpha = 0.8 - i * 0.22;
+        ctx.beginPath();
+        ctx.arc(planet.x, planet.y, rr, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+    const d = Math.hypot(game.ship.x - planet.x, game.ship.y - planet.y);
+    if (d < 760) {
+      ctx.font = 'bold 14px Arial';
+      ctx.textAlign = 'center';
+      const label = planet.scanned ? `${planet.name} · ${PLANET_TYPES[planet.type].name}` : planet.name;
+      const w = ctx.measureText(label).width + 18;
+      ctx.fillStyle = '#04122bd9';
+      ctx.beginPath();
+      ctx.roundRect(planet.x - w / 2, planet.y - planet.radius - 42, w, 22, 8);
+      ctx.fill();
+      ctx.fillStyle = planet.scanned ? '#7fe7ff' : '#cfe6ff';
+      ctx.fillText(label, planet.x, planet.y - planet.radius - 26);
+      if (planet.hasSignal && planet.scanned) {
+        ctx.fillStyle = '#ffd94d';
+        ctx.font = 'bold 13px Arial';
+        ctx.fillText('★ ANCIENT SIGNAL', planet.x, planet.y + planet.radius + 26);
+      }
+    }
+  }
+
+  if (sys.station) drawStation(ctx, sys.stationX, sys.stationY, game.time, Math.hypot(game.ship.x - sys.stationX, game.ship.y - sys.stationY) < 700);
+
+  // Random-event marker.
+  if (game.event) {
+    const ev = game.event;
+    const bob = Math.sin(game.time * 3) * 8;
+    ctx.save();
+    ctx.translate(ev.x, ev.y + bob);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = ev.kind === 'storm' ? '#ff5470' : '#ff4fd8';
+    ctx.fillRect(-13, -13, 26, 26);
+    ctx.rotate(-Math.PI / 4);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 19px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('!', 0, 7);
+    ctx.font = 'bold 12px Arial';
+    ctx.fillStyle = '#ffb3e2';
+    ctx.fillText(ev.kind === 'storm' ? 'SOLAR STORM' : ev.kind === 'beacon' ? 'DISTRESS BEACON' : 'DERELICT', 0, -26);
+    ctx.restore();
+  }
+
+  drawShip(ctx, game.ship.x, game.ship.y, game.ship.angle, game.ship.thrusting, game.time, 1.3);
+  ctx.restore();
 }
 
-/** The Starfall herself: a white-and-cyan survey dart with gold trim. */
-export function drawShip(ctx, ship, t, particles) {
-  drawParticles(ctx, particles);
-  ctx.save();
-  ctx.translate(ship.x, ship.y);
-  ctx.rotate(ship.angle);
-  if (ship.thrusting) {
-    const flame = 16 + Math.sin(t * 42) * 5 + Math.random() * 4;
-    const fg = ctx.createLinearGradient(-12, 0, -12 - flame, 0);
-    fg.addColorStop(0, 'rgba(160,240,255,0.95)');
-    fg.addColorStop(0.4, 'rgba(60,160,255,0.75)');
-    fg.addColorStop(1, 'rgba(40,60,255,0)');
-    ctx.fillStyle = fg;
+export function renderTitle(ctx, game) {
+  drawSpaceBackdrop(ctx, 300, 200, 2, game.time);
+  // Horizon planet.
+  const cx = 640, cy = 1180, r = 620;
+  paintPlanetBody(ctx, cx, cy, r, { id: 900, type: 'ocean' });
+  // Drifting asteroids.
+  const rng = new Rng('title-rocks');
+  ctx.fillStyle = '#5a4f42';
+  for (let i = 0; i < 7; i++) {
+    const x = rng.range(40, 1240);
+    const y = rng.range(30, 420);
+    const rr = rng.range(10, 30);
+    ctx.save();
+    ctx.translate(x, y + Math.sin(game.time * 0.6 + i) * 6);
+    ctx.rotate(i * 1.3 + game.time * 0.05);
+    rockPath(ctx, { r: rr, seed: 40 + i });
+    ctx.fillStyle = '#6b5d4c';
+    ctx.fill();
+    ctx.restore();
+  }
+  // Hero ship with a long engine glow.
+  const sx = 300 + Math.sin(game.time * 0.5) * 10;
+  const sy = 400 + Math.cos(game.time * 0.4) * 8;
+  const glow = ctx.createRadialGradient(sx - 120, sy, 4, sx - 120, sy, 190);
+  glow.addColorStop(0, '#7fdcff88');
+  glow.addColorStop(1, '#7fdcff00');
+  ctx.fillStyle = glow;
+  ctx.fillRect(sx - 320, sy - 190, 380, 380);
+  drawShip(ctx, sx, sy, -0.06, true, game.time, 2.1);
+}
+
+export function renderMap(ctx, game) {
+  const grad = ctx.createRadialGradient(640, 360, 60, 640, 360, 720);
+  grad.addColorStop(0, '#1b0f3d');
+  grad.addColorStop(0.6, '#0a1030');
+  grad.addColorStop(1, '#04061a');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+
+  // Spiral galaxy.
+  const cx = 640, cy = 385;
+  const core = ctx.createRadialGradient(cx, cy, 0, cx, cy, 190);
+  core.addColorStop(0, '#fff3fb');
+  core.addColorStop(0.25, '#ff9fe3aa');
+  core.addColorStop(0.6, '#8a3cff44');
+  core.addColorStop(1, '#8a3cff00');
+  ctx.fillStyle = core;
+  ctx.fillRect(cx - 200, cy - 200, 400, 400);
+  const srng = new Rng('galaxy');
+  for (let arm = 0; arm < 3; arm++) {
+    for (let i = 0; i < 210; i++) {
+      const tt = srng.next();
+      const ang = tt * 4.4 + arm * ((Math.PI * 2) / 3) + srng.range(-0.14, 0.14);
+      const rr = 26 + tt * 330;
+      const x = cx + Math.cos(ang) * rr * 1.28;
+      const y = cy + Math.sin(ang) * rr * 0.8;
+      const s = 1 + (1 - tt) * 2.4 + srng.range(0, 1.2);
+      const cols = ['#ffd9f2', '#ff8ae0', '#b07fff', '#6ec9ff', '#fff'];
+      ctx.fillStyle = cols[Math.floor(srng.next() * cols.length)];
+      ctx.globalAlpha = 0.35 + srng.next() * 0.55;
+      ctx.fillRect(x, y, s, s);
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  // Orbit rings.
+  ctx.strokeStyle = '#3fc9ff2e';
+  ctx.lineWidth = 1.5;
+  for (const rr of [120, 210, 300]) {
     ctx.beginPath();
-    ctx.moveTo(-12, -5);
-    ctx.lineTo(-12 - flame, 0);
-    ctx.lineTo(-12, 5);
+    ctx.ellipse(cx, cy, rr * 1.28, rr * 0.8, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  const toXY = (sys) => [90 + (sys.mx / 100) * 1100, 92 + (sys.my / 100) * 520];
+  // Routes from the current system.
+  const [hx, hy] = toXY(game.currentSystem);
+  ctx.strokeStyle = '#54d8ff38';
+  ctx.setLineDash([5, 7]);
+  for (const sys of game.sector.systems) {
+    if (sys === game.currentSystem) continue;
+    const [x, y] = toXY(sys);
+    ctx.beginPath();
+    ctx.moveTo(hx, hy);
+    ctx.lineTo(x, y);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  const stateColors = { explored: '#3ddc5a', available: '#f2f6ff', dangerous: '#ff9f43', locked: '#ff5470' };
+  for (const sys of game.sector.systems) {
+    const [x, y] = toXY(sys);
+    const state = systemState(sys, game);
+    const rep = sys.planets[0];
+    paintPlanetBody(ctx, x, y, sys === game.selectedSys ? 21 : 16, rep);
+    ctx.strokeStyle = stateColors[state];
+    ctx.lineWidth = sys === game.selectedSys ? 3.5 : 2;
+    ctx.beginPath();
+    ctx.arc(x, y, (sys === game.selectedSys ? 21 : 16) + 6, 0, Math.PI * 2);
+    ctx.stroke();
+    if (sys === game.currentSystem) {
+      // Location pin.
+      ctx.fillStyle = '#ffd94d';
+      ctx.beginPath();
+      ctx.moveTo(x, y - 34);
+      ctx.lineTo(x - 9, y - 52);
+      ctx.arc(x, y - 56, 9, Math.PI, 0);
+      ctx.lineTo(x, y - 34);
+      ctx.fill();
+      ctx.fillStyle = '#7a4d00';
+      ctx.beginPath();
+      ctx.arc(x, y - 56, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.font = 'bold 12.5px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#eaf6ff';
+    ctx.fillText(sys.name, x, y + 40);
+    ctx.font = '11px Arial';
+    ctx.fillStyle = stateColors[state];
+    ctx.fillText(state.toUpperCase(), x, y + 55);
+  }
+}
+
+const SURFACE_SKIES = {
+  ice: ['#cfeaff', '#7fb8e8', '#dcefff'],
+  lava: ['#2a0d08', '#7a2410', '#3d1408'],
+  ocean: ['#8fd8ff', '#3f9fd8', '#bfeaff'],
+  desert: ['#ffe3a1', '#e8a94e', '#f7cf7e'],
+  gasgiant: ['#f7b06e', '#a05ec9', '#e88ca0'],
+  crystal: ['#2c1660', '#5e2ea6', '#8a5ae0'],
+  jungle: ['#b8ffc8', '#4ea864', '#c8ffd8'],
+  barren: ['#cbb99a', '#8a7a5e', '#d8c8a8'],
+};
+
+export function renderSurface(ctx, game) {
+  const planet = game.surface.planet;
+  const type = PLANET_TYPES[planet.type];
+  const camX = game.surface.camX;
+  const [skyTop, skyMid, groundCol] = SURFACE_SKIES[planet.type];
+
+  const sky = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+  sky.addColorStop(0, skyTop);
+  sky.addColorStop(1, skyMid);
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, VIEW_W, GROUND_Y + 4);
+
+  // Moon / sun.
+  ctx.fillStyle = '#ffffffcc';
+  ctx.beginPath();
+  ctx.arc(1050, 96, 44, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = skyTop;
+  ctx.beginPath();
+  ctx.arc(1032, 84, 40, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Two mountain ridge layers, seeded by the planet: layered sine
+  // ranges with per-peak jitter so the skyline reads as terrain.
+  for (const layer of [0, 1]) {
+    const baseY = layer === 0 ? GROUND_Y - 118 : GROUND_Y - 52;
+    const amp = layer === 0 ? 118 : 56;
+    const par = layer === 0 ? 0.45 : 0.75;
+    ctx.fillStyle = layer === 0 ? type.colors.lo + 'aa' : type.colors.lo;
+    ctx.beginPath();
+    ctx.moveTo(-4, GROUND_Y + 4);
+    const off = camX * par;
+    for (let x = -60; x <= VIEW_W + 60; x += 30) {
+      const wx = x + off;
+      const step = Math.floor(wx / 30);
+      const jitter = new Rng('ridge-' + planet.id + '-' + layer + '-' + step).range(0.55, 1);
+      const h = (Math.sin(wx * 0.004 + layer * 7) * 0.5 + Math.sin(wx * 0.013 + layer * 3) * 0.3 + 0.8) * amp * jitter;
+      ctx.lineTo(x, baseY - Math.max(6, h));
+    }
+    ctx.lineTo(VIEW_W + 4, GROUND_Y + 4);
     ctx.closePath();
     ctx.fill();
   }
-  const blinkOff = ship.invulnerable > 0 && Math.sin(t * 26) > 0;
-  ctx.globalAlpha = blinkOff ? 0.35 : 1;
-  // Wings.
-  ctx.fillStyle = '#2a6ea8';
+
+  // Ground.
+  const ground = ctx.createLinearGradient(0, GROUND_Y, 0, VIEW_H);
+  ground.addColorStop(0, groundCol);
+  ground.addColorStop(1, type.colors.lo);
+  ctx.fillStyle = ground;
+  ctx.fillRect(0, GROUND_Y, VIEW_W, VIEW_H - GROUND_Y);
+  const speck = new Rng('ground-' + planet.id);
+  ctx.fillStyle = '#00000022';
+  for (let i = 0; i < 130; i++) {
+    const x = (speck.range(0, SURF_W) - camX) % VIEW_W;
+    ctx.fillRect(x < 0 ? x + VIEW_W : x, GROUND_Y + speck.range(8, 190), speck.range(2, 7), 2);
+  }
+
+  ctx.save();
+  ctx.translate(-camX, 0);
+  // Scenery dressing by type.
+  const deco = new Rng('deco-' + planet.id);
+  for (let i = 0; i < 12; i++) {
+    const x = deco.range(60, SURF_W - 60);
+    if (planet.type === 'ice' || planet.type === 'crystal') drawCrystalCluster(ctx, x, GROUND_Y + 6, deco.range(26, 54), planet.type === 'ice' ? '#7fd4ff' : '#c99aff');
+    else if (planet.type === 'lava') drawVent(ctx, x, GROUND_Y + 6, game.time, deco.range(0, 6));
+    else if (planet.type === 'jungle') drawTree(ctx, x, GROUND_Y + 6, deco.range(60, 95));
+    else drawRockPile(ctx, x, GROUND_Y + 6, deco.range(16, 34), type.colors.lo);
+  }
+  // Discovery sites.
+  for (const site of planet.sites) {
+    const x = site.t * SURF_W;
+    if (site.found) continue;
+    if (site.kind === 'crystals') drawCrystalCluster(ctx, x, GROUND_Y + 6, 92, '#54e0ff');
+    else if (site.kind === 'ruins') drawRuins(ctx, x, GROUND_Y + 6);
+    else if (site.kind === 'wreck') drawWreck(ctx, x, GROUND_Y + 6);
+    else if (site.kind === 'signal') drawSignalSpire(ctx, x, GROUND_Y + 6, game.time);
+    else drawRockPile(ctx, x, GROUND_Y + 6, 30, '#cfd8e6', true);
+    if (game.surface.nearSite === site) {
+      ctx.strokeStyle = '#ffd94d';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(x, GROUND_Y - 60, 52 + Math.sin(game.time * 5) * 4, 0, Math.PI * 2);
+      ctx.stroke();
+      if (game.surface.collectProgress > 0) {
+        ctx.strokeStyle = '#3ddc5a';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.arc(x, GROUND_Y - 60, 62, -Math.PI / 2, -Math.PI / 2 + game.surface.collectProgress * Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+  }
+  drawRover(ctx, game.surface.roverX, GROUND_Y + 8, game.surface.dir, game.time);
+  ctx.restore();
+}
+
+function drawCrystalCluster(ctx, x, groundY, h, color) {
+  ctx.save();
+  ctx.translate(x, groundY);
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 18;
+  const shards = [[-26, 0.55], [-8, 1], [12, 0.75], [26, 0.45]];
+  for (const [dx, s] of shards) {
+    const hh = h * s;
+    const grad = ctx.createLinearGradient(0, -hh, 0, 0);
+    grad.addColorStop(0, '#ffffff');
+    grad.addColorStop(0.4, color);
+    grad.addColorStop(1, color + '55');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(dx - hh * 0.18, 0);
+    ctx.lineTo(dx, -hh);
+    ctx.lineTo(dx + hh * 0.18, 0);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawVent(ctx, x, groundY, t, phase) {
+  ctx.save();
+  ctx.translate(x, groundY);
+  ctx.fillStyle = '#3d1408';
   ctx.beginPath();
-  ctx.moveTo(-4, 0);
-  ctx.lineTo(-16, -15);
-  ctx.lineTo(-11, -3);
-  ctx.closePath();
-  ctx.moveTo(-4, 0);
-  ctx.lineTo(-16, 15);
-  ctx.lineTo(-11, 3);
+  ctx.moveTo(-26, 0);
+  ctx.lineTo(-8, -34);
+  ctx.lineTo(10, -34);
+  ctx.lineTo(28, 0);
   ctx.closePath();
   ctx.fill();
-  // Hull.
-  const hg = ctx.createLinearGradient(0, -8, 0, 8);
-  hg.addColorStop(0, '#f4faff');
-  hg.addColorStop(0.5, '#b9d6ea');
-  hg.addColorStop(1, '#6e93b0');
-  ctx.fillStyle = hg;
+  const flick = 0.7 + Math.sin(t * 7 + phase) * 0.3;
+  const g = ctx.createRadialGradient(0, -36, 0, 0, -36, 26 * flick);
+  g.addColorStop(0, '#ffd94d');
+  g.addColorStop(0.5, '#ff7a1acc');
+  g.addColorStop(1, '#ff7a1a00');
+  ctx.fillStyle = g;
   ctx.beginPath();
-  ctx.moveTo(22, 0);
-  ctx.lineTo(6, -7);
-  ctx.lineTo(-13, -6);
-  ctx.lineTo(-16, 0);
-  ctx.lineTo(-13, 6);
-  ctx.lineTo(6, 7);
+  ctx.arc(0, -36, 26 * flick, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawTree(ctx, x, groundY, h) {
+  ctx.save();
+  ctx.translate(x, groundY);
+  ctx.fillStyle = '#4a3220';
+  ctx.fillRect(-4, -h * 0.5, 8, h * 0.5);
+  ctx.fillStyle = '#1d6e35';
+  for (const [dx, dy, r] of [[0, -h, h * 0.34], [-h * 0.22, -h * 0.8, h * 0.26], [h * 0.22, -h * 0.82, h * 0.27]]) {
+    ctx.beginPath();
+    ctx.arc(dx, dy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawRockPile(ctx, x, groundY, s, color, sparkle = false) {
+  ctx.save();
+  ctx.translate(x, groundY);
+  ctx.fillStyle = color;
+  for (const [dx, r] of [[-s * 0.5, s * 0.5], [0, s * 0.8], [s * 0.55, s * 0.45]]) {
+    ctx.beginPath();
+    ctx.arc(dx, -r * 0.4, r, Math.PI, 0);
+    ctx.fill();
+  }
+  if (sparkle) {
+    ctx.fillStyle = '#fff7ae';
+    for (const [dx, dy] of [[-8, -26], [10, -34], [2, -14]]) {
+      ctx.fillRect(dx, dy, 3, 3);
+    }
+  }
+  ctx.restore();
+}
+
+function drawRuins(ctx, x, groundY) {
+  ctx.save();
+  ctx.translate(x, groundY);
+  ctx.fillStyle = '#9aa7bd';
+  ctx.fillRect(-52, -86, 15, 86);
+  ctx.fillRect(38, -64, 14, 64);
+  ctx.fillRect(-58, -102, 118, 16);
+  ctx.fillStyle = '#7c8aa3';
+  ctx.fillRect(-30, -40, 12, 40);
+  ctx.fillStyle = '#ffd94d';
+  ctx.beginPath();
+  ctx.arc(0, -118, 6 + Math.sin(performance.now() / 300) * 1.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawWreck(ctx, x, groundY) {
+  ctx.save();
+  ctx.translate(x, groundY);
+  ctx.rotate(-0.16);
+  ctx.fillStyle = '#5d6b84';
+  ctx.beginPath();
+  ctx.moveTo(-58, 0);
+  ctx.lineTo(30, -22);
+  ctx.lineTo(62, -6);
+  ctx.lineTo(40, 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#39d2ff';
+  ctx.beginPath();
+  ctx.ellipse(18, -13, 10, 5, -0.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#44506a';
+  ctx.beginPath();
+  ctx.moveTo(-30, -4);
+  ctx.lineTo(-66, -34);
+  ctx.lineTo(-52, -2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawSignalSpire(ctx, x, groundY, t) {
+  ctx.save();
+  ctx.translate(x, groundY);
+  const beam = ctx.createLinearGradient(0, -190, 0, 0);
+  beam.addColorStop(0, '#ffd94d00');
+  beam.addColorStop(1, '#ffd94d88');
+  ctx.fillStyle = beam;
+  ctx.fillRect(-5, -190, 10, 190);
+  ctx.fillStyle = '#2c3550';
+  ctx.beginPath();
+  ctx.moveTo(-20, 0);
+  ctx.lineTo(-9, -120);
+  ctx.lineTo(0, -150);
+  ctx.lineTo(9, -120);
+  ctx.lineTo(20, 0);
   ctx.closePath();
   ctx.fill();
   ctx.strokeStyle = '#ffd94d';
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  ctx.moveTo(6, -7);
-  ctx.lineTo(-13, -6);
-  ctx.moveTo(6, 7);
-  ctx.lineTo(-13, 6);
-  ctx.stroke();
-  // Canopy.
-  ctx.fillStyle = '#37e0f0';
-  ctx.beginPath();
-  ctx.ellipse(8, 0, 6.5, 3.6, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-/** Engine-trail and effect particles, drawn in world space. */
-export function drawParticles(ctx, particles) {
-  for (const p of particles) {
-    const a = clamp(p.life / p.maxLife, 0, 1);
-    ctx.globalAlpha = a * 0.8;
-    ctx.fillStyle = p.color;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, p.size * (0.5 + a * 0.5), 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-}
-
-/** An expanding scan ring. */
-export function drawScanPulse(ctx, x, y, radius, strength) {
-  ctx.strokeStyle = `rgba(125,249,255,${0.55 * strength})`;
   ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.arc(x, y, radius, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.strokeStyle = `rgba(125,249,255,${0.22 * strength})`;
-  ctx.lineWidth = 7;
-  ctx.beginPath();
-  ctx.arc(x, y, radius * 0.94, 0, Math.PI * 2);
-  ctx.stroke();
-}
-
-/** The surface scene: sky, far hills, ground, sites and the rover. */
-export function drawSurface(ctx, planet, rover, t, w, h) {
-  const type = PLANET_TYPES[planet.type];
-  const horizon = h * 0.58;
-  const sky = ctx.createLinearGradient(0, 0, 0, horizon);
-  sky.addColorStop(0, '#04060f');
-  sky.addColorStop(1, type.sky);
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, w, horizon + 2);
-  // Stars scattered across the surface sky, seeded by the planet.
-  const skyRng = new Rng(planet.seed ^ 0x57a2);
-  ctx.fillStyle = 'rgba(220,238,255,0.85)';
-  for (let i = 0; i < 70; i++) {
-    const sx = skyRng.range(0, w);
-    const sy = skyRng.range(0, horizon * 0.8);
-    ctx.globalAlpha = skyRng.range(0.25, 0.9);
-    ctx.beginPath();
-    ctx.arc(sx, sy, skyRng.range(0.6, 1.6), 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-  // A low sun/moon disc on the horizon sky.
-  ctx.fillStyle = 'rgba(255,244,214,0.9)';
-  ctx.beginPath();
-  ctx.arc(w * 0.82, h * 0.16, 26, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = 'rgba(255,244,214,0.18)';
-  ctx.beginPath();
-  ctx.arc(w * 0.82, h * 0.16, 52, 0, Math.PI * 2);
-  ctx.fill();
-  const hills = surfaceHills(planet);
-  paintHillLayer(ctx, hills.far, horizon, type.deep, w);
-  paintHillLayer(ctx, hills.near, horizon + 26, type.groundDark, w);
-  // Ground.
-  const gg = ctx.createLinearGradient(0, horizon, 0, h);
-  gg.addColorStop(0, type.ground);
-  gg.addColorStop(1, type.groundDark);
-  ctx.fillStyle = gg;
-  ctx.fillRect(0, horizon + 24, w, h - horizon);
-  if (planet.type === 'lava') paintLavaPools(ctx, planet, horizon, w, h, t);
-  if (planet.type === 'ice') paintIceShine(ctx, planet, horizon, w, h);
-  // Sites along the ground line.
-  for (const site of planet.sites) {
-    const sx = site.x * w;
-    const sy = horizon + 30 + site.y * (h - horizon - 90);
-    drawSite(ctx, site, planet, sx, sy, t);
-  }
-  drawRover(ctx, rover.x * w, horizon + 30 + 0.68 * (h - horizon - 90), rover, t);
-}
-
-/** Deterministic hill silhouettes for a planet's surface. */
-function surfaceHills(planet) {
-  if (hillCache.has(planet.id)) return hillCache.get(planet.id);
-  const rng = new Rng(planet.seed ^ 0x5eed);
-  const mk = (n, amp) => {
-    const pts = [];
-    for (let i = 0; i <= n; i++) pts.push(rng.range(0.3, 1) * amp);
-    return pts;
-  };
-  const hills = { far: mk(9, 90), near: mk(12, 55) };
-  hillCache.set(planet.id, hills);
-  return hills;
-}
-
-function paintHillLayer(ctx, pts, baseY, color, w) {
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(0, baseY);
-  const step = w / (pts.length - 1);
-  for (let i = 0; i < pts.length; i++) ctx.lineTo(i * step, baseY - pts[i]);
-  ctx.lineTo(w, baseY);
-  ctx.closePath();
-  ctx.fill();
-}
-
-function paintLavaPools(ctx, planet, horizon, w, h, t) {
-  const rng = new Rng(planet.seed ^ 0x1a7a);
-  ctx.save();
-  for (let i = 0; i < 6; i++) {
-    const px = rng.range(0.05, 0.95) * w;
-    const py = horizon + 70 + rng.range(0, h - horizon - 110);
-    const pr = rng.range(24, 60);
-    const glow = 0.65 + 0.35 * Math.sin(t * 2 + i * 1.7);
-    const g = ctx.createRadialGradient(px, py, 1, px, py, pr);
-    g.addColorStop(0, `rgba(255,190,60,${0.9 * glow})`);
-    g.addColorStop(0.6, `rgba(255,90,20,${0.7 * glow})`);
-    g.addColorStop(1, 'rgba(255,60,10,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.ellipse(px, py, pr, pr * 0.32, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
-function paintIceShine(ctx, planet, horizon, w, h) {
-  const rng = new Rng(planet.seed ^ 0x1ce);
-  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-  ctx.lineWidth = 1.2;
-  for (let i = 0; i < 10; i++) {
-    const px = rng.range(0, w);
-    const py = horizon + 50 + rng.range(0, h - horizon - 70);
-    ctx.beginPath();
-    ctx.moveTo(px, py);
-    ctx.lineTo(px + rng.range(14, 46), py + rng.range(-4, 4));
-    ctx.stroke();
-  }
-}
-
-/** One surface site: ruins, crystals, samples, a wreck, life, or a signal. */
-export function drawSite(ctx, site, planet, x, y, t) {
-  const found = site.found;
-  ctx.save();
-  ctx.translate(x, y);
-  if (!found) {
-    const pulse = 0.5 + 0.5 * Math.sin(t * 3 + x);
-    ctx.strokeStyle = site.kind === 'signal' ? `rgba(255,217,77,${0.4 + pulse * 0.5})` : `rgba(125,249,255,${0.25 + pulse * 0.35})`;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(0, -14, 20 + pulse * 5, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  ctx.globalAlpha = found ? 0.45 : 1;
-  if (site.kind === 'ruins') {
-    ctx.fillStyle = '#cbb98f';
-    ctx.fillRect(-22, -38, 9, 38);
-    ctx.fillRect(13, -30, 9, 30);
-    ctx.fillRect(-26, -46, 52, 8);
-    ctx.fillStyle = '#8a7a52';
-    ctx.fillRect(-4, -24, 8, 24);
-  } else if (site.kind === 'crystals' || site.kind === 'signal') {
-    const gold = site.kind === 'signal';
-    ctx.fillStyle = gold ? '#ffd94d' : '#7df9ff';
-    for (const [dx, s] of [[-12, 20], [0, 30], [13, 16]]) {
-      ctx.beginPath();
-      ctx.moveTo(dx - s * 0.28, 0);
-      ctx.lineTo(dx, -s);
-      ctx.lineTo(dx + s * 0.28, 0);
-      ctx.closePath();
-      ctx.fill();
-    }
-    if (gold) {
-      ctx.fillStyle = 'rgba(255,217,77,0.25)';
-      ctx.beginPath();
-      ctx.arc(0, -14, 30, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  } else if (site.kind === 'wreck') {
-    ctx.fillStyle = '#7d8a99';
-    ctx.beginPath();
-    ctx.moveTo(-26, 0);
-    ctx.lineTo(-8, -18);
-    ctx.lineTo(20, -12);
-    ctx.lineTo(28, 0);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = '#3d4a57';
-    ctx.fillRect(-2, -14, 10, 8);
-  } else if (site.kind === 'lifeform') {
-    ctx.fillStyle = '#57c474';
-    for (const dx of [-14, 0, 14]) {
-      ctx.beginPath();
-      ctx.ellipse(dx, -8, 6, 12 + (dx === 0 ? 5 : 0), 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.fillStyle = '#b6ffc4';
-    ctx.beginPath();
-    ctx.arc(0, -24, 4, 0, Math.PI * 2);
-    ctx.arc(-14, -18, 3, 0, Math.PI * 2);
-    ctx.arc(14, -18, 3, 0, Math.PI * 2);
-    ctx.fill();
-  } else {
-    // samples: a scatter of glowing nodules.
-    ctx.fillStyle = '#ffd9a0';
-    for (const [dx, dy, r] of [[-14, -3, 4], [-4, -6, 5], [7, -3, 4], [15, -5, 3]]) {
-      ctx.beginPath();
-      ctx.arc(dx, dy, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  ctx.restore();
-  ctx.fillStyle = found ? 'rgba(160,190,210,0.75)' : 'rgba(235,248,255,0.95)';
-  ctx.font = '600 12px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(found ? site.name + ' ✓' : site.name, x, y + 18);
-}
-
-/** The little rover, headlights on, wheels down. */
-export function drawRover(ctx, x, y, rover, t) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(rover.facing * 1.3, 1.3);
-  // Headlight cone.
-  const cone = ctx.createLinearGradient(10, -16, 90, -10);
-  cone.addColorStop(0, 'rgba(255,244,190,0.30)');
-  cone.addColorStop(1, 'rgba(255,244,190,0)');
-  ctx.fillStyle = cone;
-  ctx.beginPath();
-  ctx.moveTo(12, -18);
-  ctx.lineTo(96, -30);
-  ctx.lineTo(96, 2);
-  ctx.closePath();
-  ctx.fill();
-  // Wheels.
-  ctx.fillStyle = '#14181f';
-  for (const dx of [-16, 0, 16]) {
-    ctx.beginPath();
-    ctx.arc(dx, 0, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#5e7d99';
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-  }
-  // Body.
-  const bg = ctx.createLinearGradient(0, -26, 0, -6);
-  bg.addColorStop(0, '#f4faff');
-  bg.addColorStop(1, '#7d99b0');
-  ctx.fillStyle = bg;
-  ctx.beginPath();
-  ctx.moveTo(-22, -8);
-  ctx.lineTo(-16, -22);
-  ctx.lineTo(14, -22);
-  ctx.lineTo(24, -10);
-  ctx.lineTo(24, -8);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = '#37e0f0';
-  ctx.fillRect(2, -20, 10, 7);
-  // Mast + dish.
-  ctx.strokeStyle = '#dfeeff';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(-10, -22);
-  ctx.lineTo(-10, -36);
+  ctx.arc(0, -96, 20 + Math.sin(t * 2.4) * 3, 0, Math.PI * 2);
   ctx.stroke();
   ctx.fillStyle = '#ffd94d';
   ctx.beginPath();
-  ctx.ellipse(-6, -37, 7, 4, -0.5, 0, Math.PI * 2);
+  ctx.arc(0, -128, 7, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }
 
-/** The galaxy map: every system, its state, and the routes between rings. */
-export function drawGalaxyMap(ctx, sector, currentId, signalsFound, w, h, hoverId) {
-  ctx.fillStyle = 'rgba(3,6,18,0.96)';
-  ctx.fillRect(0, 0, w, h);
-  const scale = Math.min(w, h) / 9800;
-  const ox = w / 2 - 4500 * scale;
-  const oy = h / 2 - 4500 * scale;
-  const px = (x) => ox + x * scale;
-  const py = (y) => oy + y * scale;
-  // Routes: each system to its two nearest neighbours.
-  ctx.strokeStyle = 'rgba(90,140,190,0.30)';
-  ctx.lineWidth = 1.4;
-  for (const s of sector.systems) {
-    const near = sector.systems
-      .filter((o) => o !== s)
-      .sort((a, b) => Math.hypot(a.x - s.x, a.y - s.y) - Math.hypot(b.x - s.x, b.y - s.y))
-      .slice(0, 2);
-    for (const n of near) {
-      ctx.beginPath();
-      ctx.moveTo(px(s.x), py(s.y));
-      ctx.lineTo(px(n.x), py(n.y));
-      ctx.stroke();
-    }
-  }
-  const stateColors = {
-    available: '#7df9ff', dangerous: '#ff9a5c', explored: '#8dff9a', locked: '#5e6d80',
-  };
-  for (const s of sector.systems) {
-    const state = systemState(s, signalsFound);
-    const color = stateColors[state];
-    const isCurrent = s.id === currentId;
-    const isHover = s.id === hoverId;
-    ctx.fillStyle = s.starColor;
-    ctx.beginPath();
-    ctx.arc(px(s.x), py(s.y), isCurrent ? 9 : 6.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = isHover ? 3 : 2;
-    ctx.beginPath();
-    ctx.arc(px(s.x), py(s.y), (isCurrent ? 15 : 12) + (isHover ? 3 : 0), 0, Math.PI * 2);
-    ctx.stroke();
-    if (s.hasStation) {
-      ctx.fillStyle = '#dfeeff';
-      ctx.fillRect(px(s.x) + 12, py(s.y) - 14, 5, 5);
-    }
-    ctx.fillStyle = color;
-    ctx.font = isCurrent ? '700 14px system-ui, sans-serif' : '600 12px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(s.name, px(s.x), py(s.y) + 32);
-    ctx.font = '10px system-ui, sans-serif';
-    ctx.fillStyle = 'rgba(200,225,245,0.8)';
-    ctx.fillText(state.toUpperCase() + (state === 'locked' ? ' — needs 3 signals' : ''), px(s.x), py(s.y) + 46);
-  }
-  return { px, py, scale };
-}
-
-/** The corner minimap: systems, planets of the current system, the ship. */
-export function drawMinimap(ctx, sector, ship, currentSystem, x, y, size) {
+function drawRover(ctx, x, groundY, dir, t) {
   ctx.save();
-  ctx.fillStyle = 'rgba(4,10,24,0.78)';
-  ctx.strokeStyle = 'rgba(125,249,255,0.5)';
-  ctx.lineWidth = 1;
-  roundRect(ctx, x, y, size, size, 8);
+  ctx.translate(x, groundY);
+  ctx.scale(dir, 1);
+  const bob = Math.sin(t * 9) * 1.4;
+  // Wheels.
+  ctx.fillStyle = '#1c2436';
+  for (const wx of [-26, 0, 26]) {
+    ctx.beginPath();
+    ctx.arc(wx, -8, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#8fa3c4';
+    ctx.beginPath();
+    ctx.arc(wx, -8, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#1c2436';
+  }
+  // Chassis + body.
+  ctx.fillStyle = '#31435f';
+  ctx.fillRect(-36, -26, 72, 10);
+  const body = ctx.createLinearGradient(0, -58, 0, -24);
+  body.addColorStop(0, '#f2f6ff');
+  body.addColorStop(1, '#93a7c9');
+  ctx.fillStyle = body;
+  ctx.beginPath();
+  ctx.roundRect(-34, -56 + bob, 68, 32, 8);
   ctx.fill();
+  // Cabin dome.
+  ctx.fillStyle = '#39d2ff';
+  ctx.beginPath();
+  ctx.ellipse(8, -50 + bob, 15, 10, 0, Math.PI, Math.PI * 2);
+  ctx.fill();
+  // Mast + dish.
+  ctx.strokeStyle = '#31435f';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(-24, -54 + bob);
+  ctx.lineTo(-24, -76 + bob);
   ctx.stroke();
+  ctx.fillStyle = '#ffd94d';
   ctx.beginPath();
-  roundRect(ctx, x, y, size, size, 8);
-  ctx.clip();
-  const s = size / 9000;
-  for (const sys of sector.systems) {
-    ctx.fillStyle = sys.id === currentSystem.id ? '#ffd94d' : 'rgba(160,200,235,0.75)';
-    ctx.beginPath();
-    ctx.arc(x + sys.x * s, y + sys.y * s, sys.id === currentSystem.id ? 3 : 2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  for (const p of currentSystem.planets) {
-    ctx.fillStyle = p.scanned ? PLANET_TYPES[p.type].rim : 'rgba(200,215,230,0.5)';
-    ctx.beginPath();
-    ctx.arc(x + p.x * s, y + p.y * s, 1.8, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.fillStyle = '#ffffff';
+  ctx.arc(-24, -78 + bob, 4, 0, Math.PI * 2);
+  ctx.fill();
+  // Headlight.
+  ctx.fillStyle = '#fff6bf';
   ctx.beginPath();
-  ctx.arc(x + ship.x * s, y + ship.y * s, 2.6, 0, Math.PI * 2);
+  ctx.arc(34, -40 + bob, 3.5, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
-  ctx.fillStyle = 'rgba(190,225,250,0.85)';
-  ctx.font = '600 10px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('SECTOR MAP', x + 8, y + 14);
 }
 
-/** Soft dark corners so the frame reads as a cockpit view. */
-export function drawVignette(ctx, w, h) {
-  const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.42, w / 2, h / 2, Math.max(w, h) * 0.75);
-  g.addColorStop(0, 'rgba(2,4,14,0)');
-  g.addColorStop(1, 'rgba(2,4,14,0.5)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, w, h);
-}
-
-export function roundRect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-
-/** A labelled progress bar used by the HUD and panels. */
-export function drawBar(ctx, x, y, w, hgt, frac, color, label, valueText) {
-  ctx.fillStyle = 'rgba(6,14,30,0.8)';
-  roundRect(ctx, x, y, w, hgt, 4);
-  ctx.fill();
-  ctx.fillStyle = color;
-  if (frac > 0.01) {
-    roundRect(ctx, x + 1.5, y + 1.5, (w - 3) * clamp(frac, 0, 1), hgt - 3, 3);
-    ctx.fill();
+export function renderRadar(ctx, game) {
+  const S = 150;
+  ctx.clearRect(0, 0, S, S);
+  ctx.save();
+  ctx.translate(S / 2, S / 2);
+  ctx.strokeStyle = '#19c8f866';
+  ctx.lineWidth = 1.5;
+  for (const r of [24, 48, 70]) {
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
   }
-  ctx.fillStyle = 'rgba(235,248,255,0.95)';
-  ctx.font = '700 10px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText(label, x + 7, y + hgt - 4.5);
-  ctx.textAlign = 'right';
-  ctx.fillText(valueText, x + w - 7, y + hgt - 4.5);
-}
+  const sweep = game.time * 1.6;
+  ctx.strokeStyle = '#19c8f8cc';
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(Math.cos(sweep) * 72, Math.sin(sweep) * 72);
+  ctx.stroke();
 
-export { lerp };
+  const RANGE = 2500;
+  const blip = (x, y, color, size) => {
+    let dx = ((x - game.ship.x) / RANGE) * 70;
+    let dy = ((y - game.ship.y) / RANGE) * 70;
+    const d = Math.hypot(dx, dy);
+    if (d > 70) { dx *= 70 / d; dy *= 70 / d; }
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(dx, dy, size, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  if (game.state === 'flight' || game.state === 'surface') {
+    const sys = game.currentSystem;
+    for (const p of sys.planets) blip(p.x, p.y, p.hasSignal && p.scanned ? '#ffd94d' : '#7fe7ff', p.hasSignal && p.scanned ? 4 : 3);
+    if (sys.station) blip(sys.stationX, sys.stationY, '#ffd94d', 3.5);
+    if (game.event) blip(game.event.x, game.event.y, '#ff4fd8', 3.5);
+  }
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.moveTo(0, -6);
+  ctx.lineTo(4.5, 5);
+  ctx.lineTo(-4.5, 5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}

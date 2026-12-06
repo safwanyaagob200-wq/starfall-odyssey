@@ -1,146 +1,105 @@
-// ship.js — the survey ship Starfall: state, flight physics, damage,
-// fuel, and the upgrade tracks a station can fit.
+// ship.js — the survey ship Starfall: flight physics, vitals
+// (fuel / hull / shield), credits, cargo hold and the upgrade tracks
+// sold at stations.
 
-import { clamp } from './rng.js';
-
-/** Upgrade tracks: each level costs more and changes one ship number. */
 export const UPGRADES = [
-  { id: 'engine', label: 'Ion Engine', blurb: '+18% thrust & top speed per level', baseCost: 90 },
-  { id: 'scanner', label: 'Deep Scanner', blurb: '+35% scan range per level', baseCost: 80 },
-  { id: 'plating', label: 'Hull Plating', blurb: '+25 max hull per level', baseCost: 85 },
-  { id: 'hold', label: 'Cargo Hold', blurb: '+12 cargo space per level', baseCost: 70 },
-  { id: 'shield', label: 'Aegis Shield', blurb: '-22% collision & hazard damage per level', baseCost: 110 },
+  { key: 'engine', name: 'Ion Engine', blurb: 'Faster thrust, cheaper burn', costs: [150, 320, 600] },
+  { key: 'scanner', name: 'Long-Range Scanner', blurb: 'Scan planets from farther out', costs: [120, 260, 520] },
+  { key: 'plating', name: 'Hull Plating', blurb: '+30 max hull per level', costs: [140, 300, 560] },
+  { key: 'hold', name: 'Cargo Hold', blurb: '+12 cargo space per level', costs: [110, 240, 480] },
+  { key: 'shield', name: 'Aegis Shield', blurb: '+30 max shield per level', costs: [160, 340, 640] },
 ];
 
-export const MAX_UPGRADE_LEVEL = 3;
-
 export class Ship {
-  constructor(x, y) {
-    this.x = x;
-    this.y = y;
+  constructor() {
+    this.x = 2100;
+    this.y = 1900;
     this.vx = 0;
     this.vy = 0;
     this.angle = -Math.PI / 2;
     this.fuel = 100;
-    this.maxFuel = 100;
     this.hull = 100;
-    this.maxHull = 100;
-    this.credits = 40;
+    this.shield = 60;
+    this.credits = 120;
+    this.cargo = new Map(); // resource name -> { icon, value, count }
     this.upgrades = { engine: 0, scanner: 0, plating: 0, hold: 0, shield: 0 };
     this.thrusting = false;
-    this.invulnerable = 0; // seconds of post-hit grace
+    this.shieldRegenDelay = 0;
   }
 
-  level(id) {
-    return this.upgrades[id];
+  get fuelMax() { return 100; }
+  get hullMax() { return 100 + this.upgrades.plating * 30; }
+  get shieldMax() { return 60 + this.upgrades.shield * 30; }
+  get cargoMax() { return 20 + this.upgrades.hold * 12; }
+  get scanRange() { return 430 + this.upgrades.scanner * 130; }
+  get thrustPower() { return 340 + this.upgrades.engine * 70; }
+  get fuelEfficiency() { return 1 - this.upgrades.engine * 0.12; }
+
+  get cargoCount() {
+    let n = 0;
+    for (const item of this.cargo.values()) n += item.count;
+    return n;
   }
 
-  upgradeCost(track) {
-    return Math.round(track.baseCost * Math.pow(1.7, this.level(track.id)));
-  }
-
-  /** Apply a bought upgrade, including its structural side effects. */
-  applyUpgrade(id, hold) {
-    this.upgrades[id]++;
-    if (id === 'plating') {
-      this.maxHull += 25;
-      this.hull += 25;
+  addCargo(resource, amount) {
+    const space = this.cargoMax - this.cargoCount;
+    const added = Math.max(0, Math.min(space, amount));
+    if (added > 0) {
+      const cur = this.cargo.get(resource.name) ?? { icon: resource.icon, value: resource.value, count: 0 };
+      cur.count += added;
+      this.cargo.set(resource.name, cur);
     }
-    if (id === 'hold' && hold) hold.capacity += 12;
+    return added;
   }
 
-  thrustPower() {
-    return 340 * (1 + 0.18 * this.level('engine'));
+  sellCargo() {
+    let gained = 0;
+    for (const item of this.cargo.values()) gained += item.count * item.value;
+    this.cargo.clear();
+    this.credits += gained;
+    return gained;
   }
 
-  maxSpeed() {
-    return 330 * (1 + 0.18 * this.level('engine'));
+  cargoValue() {
+    let v = 0;
+    for (const item of this.cargo.values()) v += item.count * item.value;
+    return v;
   }
 
-  scanRange() {
-    return 300 * (1 + 0.35 * this.level('scanner'));
+  damage(amount) {
+    this.shieldRegenDelay = 3;
+    let left = amount;
+    if (this.shield > 0) {
+      const absorbed = Math.min(this.shield, left);
+      this.shield -= absorbed;
+      left -= absorbed;
+    }
+    if (left > 0) this.hull -= left;
+    return this.hull <= 0;
   }
 
-  /** Fraction of incoming damage the shield lets through. */
-  damageFactor() {
-    return Math.pow(0.78, this.level('shield'));
-  }
-
-  /**
-   * One physics step. `input` is {tx, ty} thrust direction (unit-ish) plus
-   * `brake`. The ship always faces its aim point (the mouse), so thrust
-   * reads clearly on screen: flame behind, drift ahead.
-   */
-  update(dt, input, aimX, aimY) {
-    this.angle = Math.atan2(aimY - this.y, aimX - this.x);
-    const power = this.thrustPower();
+  update(dt, input) {
+    const turn = 2.6;
+    if (input.left) this.angle -= turn * dt;
+    if (input.right) this.angle += turn * dt;
     this.thrusting = false;
-    if ((input.tx !== 0 || input.ty !== 0) && this.fuel > 0) {
-      const len = Math.hypot(input.tx, input.ty) || 1;
-      this.vx += (input.tx / len) * power * dt;
-      this.vy += (input.ty / len) * power * dt;
-      this.fuel = Math.max(0, this.fuel - dt * 1.55);
+    if (input.up && this.fuel > 0) {
+      const power = this.thrustPower;
+      this.vx += Math.cos(this.angle) * power * dt;
+      this.vy += Math.sin(this.angle) * power * dt;
+      this.fuel = Math.max(0, this.fuel - dt * 1.15 * this.fuelEfficiency);
       this.thrusting = true;
     }
-    if (input.brake) {
-      const damp = Math.pow(0.12, dt);
-      this.vx *= damp;
-      this.vy *= damp;
+    if (input.down) {
+      this.vx *= Math.pow(0.12, dt);
+      this.vy *= Math.pow(0.12, dt);
     }
-    // Gentle space drag so the ship settles instead of sliding forever.
-    const drag = Math.pow(0.55, dt);
-    this.vx *= drag;
-    this.vy *= drag;
-    const speed = Math.hypot(this.vx, this.vy);
-    const cap = this.maxSpeed();
-    if (speed > cap) {
-      this.vx = (this.vx / speed) * cap;
-      this.vy = (this.vy / speed) * cap;
-    }
+    this.vx *= Math.pow(0.55, dt);
+    this.vy *= Math.pow(0.55, dt);
     this.x += this.vx * dt;
     this.y += this.vy * dt;
-    if (this.invulnerable > 0) this.invulnerable -= dt;
-  }
-
-  speed() {
-    return Math.hypot(this.vx, this.vy);
-  }
-
-  /** Take damage through the shield; returns the damage actually taken. */
-  hurt(amount) {
-    if (this.invulnerable > 0) return 0;
-    const taken = amount * this.damageFactor();
-    this.hull = clamp(this.hull - taken, 0, this.maxHull);
-    this.invulnerable = 0.8;
-    return taken;
-  }
-
-  refuelCost() {
-    return Math.ceil(this.maxFuel - this.fuel) * 1;
-  }
-
-  repairCost() {
-    return Math.ceil(this.maxHull - this.hull) * 2;
-  }
-}
-
-/** The rover: a simple ground vehicle with the same inertial feel. */
-export class Rover {
-  constructor() {
-    this.x = 0.12; // fraction across the surface scene
-    this.vx = 0;
-    this.facing = 1;
-  }
-
-  update(dt, dir) {
-    const accel = 0.55;
-    const maxV = 0.16;
-    if (dir !== 0) {
-      this.vx += dir * accel * dt;
-      this.facing = dir;
-    }
-    this.vx *= Math.pow(0.08, dt);
-    this.vx = clamp(this.vx, -maxV, maxV);
-    this.x = clamp(this.x + this.vx * dt, 0.03, 0.97);
+    // Shield trickle-regenerates once the ship has been clear of hits.
+    if (this.shieldRegenDelay > 0) this.shieldRegenDelay -= dt;
+    else if (this.shield < this.shieldMax) this.shield = Math.min(this.shieldMax, this.shield + dt * 3.2);
   }
 }

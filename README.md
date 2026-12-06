@@ -85,3 +85,17 @@ shield), an **8-mission board** that pays out on completion, cargo you
 gather, haul and sell, jump fuel that makes every route a decision — and
 **random deep-space events**: solar storms to ride out, distress beacons
 to answer, and derelicts to salvage.
+
+## V3 — the board-cut redesign
+
+Rebuilt around the captain's own design board, panel for panel: the
+glossy title screen with its gold **ODYSSEY** wordmark, the spiral
+**Galaxy Map** with state rings and a location pin, icon stat bars
+(heart / shield / battery) and a circular radar on the flight deck, the
+**Scan Results** panel with its glowing planet portrait, an **Inventory**
+grid with item details, the **Captain's Log**, **Missions** with gold
+medallions, the segmented-bar **Upgrade Your Ship** screen, the three
+**Challenges** cards, a **Leaderboard** of rival captains that ranks you
+by discoveries, and the three-star **Discovery Complete!** victory
+screen. Same proven loop underneath — 12 systems, 46 worlds in 8 painted
+types, 7 Ancient Signals — wearing the board's navy, cyan and gold.

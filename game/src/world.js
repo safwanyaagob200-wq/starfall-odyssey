@@ -1,190 +1,284 @@
-// world.js — the star sector of Starfall Odyssey.
-// Builds the whole galaxy from one fixed seed: nine star systems, their
-// planets, hazards, outposts and the seven hidden Ancient Signals. Nothing
-// here touches the DOM or the canvas; it only produces data that render.js
-// draws and main.js plays with.
+// world.js — sector generation for Starfall Odyssey.
+// Builds the whole galaxy from one seed: 12 star systems, 45+ painted
+// planets in 8 world types, asteroid fields, stations, surface sites and
+// the 7 Ancient Signals the voyage exists to catalogue.
 
-import { makeRng, pick, pickMany, randFloat, randInt } from './rng.js';
+import { Rng, clamp, dist } from './rng.js';
 
-export const SECTOR_SEED = 1337;
-export const SIGNAL_TOTAL = 7;
+/** The sector seed: one fixed galaxy, learnable across runs. */
+export const SECTOR_SEED = 'starfall-odyssey-v2';
 
-/** Paint data for each planet type: base colours, terrain, resources. */
-export const PLANET_TYPES = {
-  gas: {
-    label: 'Gas Giant',
-    colors: ['#e8a34c', '#c97b2e', '#f2c078', '#8a5a2b'],
-    terrain: '#7a4a22',
-    sky: '#2a1a3a',
-    resources: ['Helium-3', 'Storm Crystals'],
-    danger: 'Medium',
-    blurb: 'A banded giant wrapped in storms. Rich gases, rough winds.',
-  },
-  ice: {
-    label: 'Ice World',
-    colors: ['#bfe8ff', '#7ec8f0', '#e8f6ff', '#5aa8d8'],
-    terrain: '#cfe8f5',
-    sky: '#1a2a4a',
-    resources: ['Ice Cores', 'Rare Minerals'],
-    danger: 'Low',
-    blurb: 'A frozen planet with rare crystals under the ice.',
-  },
-  lava: {
-    label: 'Volcanic World',
-    colors: ['#ff5a2a', '#c22e0e', '#ffb347', '#5a1408'],
-    terrain: '#3a1a12',
-    sky: '#2a0a08',
-    resources: ['Lava Gems', 'Obsidian'],
-    danger: 'High',
-    blurb: 'Active volcanoes detected. Molten rivers, priceless gems.',
-  },
-  ocean: {
-    label: 'Ocean World',
-    colors: ['#2a7fd8', '#1a5aa8', '#7ec8f0', '#123a5e'],
-    terrain: '#1a4a6e',
-    sky: '#0a2a4a',
-    resources: ['Water Crystals', 'Kelp Pearls'],
-    danger: 'Low',
-    blurb: 'A beautiful planet with abundant water and quiet seas.',
-  },
-  desert: {
-    label: 'Desert World',
-    colors: ['#d8a05a', '#b87a3a', '#f0c078', '#8a5a28'],
-    terrain: '#c89a5a',
-    sky: '#3a2a4a',
-    resources: ['Gold Ore', 'Ancient Relics'],
-    danger: 'Medium',
-    blurb: 'Endless dunes hide the bones of a vanished civilisation.',
-  },
-  crystal: {
-    label: 'Crystal World',
-    colors: ['#b48af0', '#7a4ad8', '#e0c8ff', '#4a2a8a'],
-    terrain: '#8a6ab8',
-    sky: '#1a0a3a',
-    resources: ['Star Crystals', 'Energy Cores'],
-    danger: 'Medium',
-    blurb: 'A world grown from living crystal. It hums when you land.',
-  },
-};
-
-const SYSTEM_NAMES = [
-  'Aurora Gate', 'Orion Prime', 'Terra Nova', 'Nebula-7',
-  'Volcanic Reach', 'Crystal Moon', 'Ice Haven', 'Ember Deep', 'The Far Signal',
-];
-
-const PLANET_NAMES = [
-  'Terra Prime', 'Aqua World', 'Pyrrhos', 'Glaciem', 'Dune Arrakis', 'Quartz Reach',
-  'Emberfall', 'Tidepool', 'Frostbite', 'Magma Prime', 'Sapphire Deep', 'Rustfall',
-  'Halcyon', 'Stormwatch', 'Vesper', 'Kestrel', 'Aurora Minor', 'Cinder', 'Mistral',
-  'Obsidian', 'Lumen', 'Thaw', 'Zephyr', 'Basalt', 'Nimbus', 'Solace', 'Riven',
-  'Pale Blue', 'Horizon', 'Echo', 'Drift', 'Meridian',
-];
-
-/** Resource kinds the rover can haul, with their credit value each. */
-export const RESOURCE_KINDS = {
-  crystal: { label: 'Star Crystals', value: 25, color: '#b48af0', glyph: '◆' },
-  gold: { label: 'Gold Ore', value: 20, color: '#f2c14e', glyph: '▲' },
-  ice: { label: 'Ice Cores', value: 15, color: '#7ec8f0', glyph: '❄' },
-  fuelcell: { label: 'Fuel Cells', value: 30, color: '#5aff8a', glyph: '▣' },
-};
+/** World size in units; the camera roams all of it. */
+export const WORLD = { w: 9000, h: 9000 };
 
 /**
- * Build the sector. Returns:
- *   { seed, systems: [...], signals: [planetIds...] }
- * A system: { id, name, mx, my, state, danger, starColor, planets, station,
- *   asteroids, radiation, explored }
- * A planet: { id, name, type, systemId, orbitR, orbitAngle, orbitSpeed, size,
- *   resources, danger, blurb, signal, scanned, discovered, surfaceSeed }
+ * The eight painted world types. `base/deep/rim` drive the space portrait,
+ * `ground/groundDark/sky` drive the surface scene, `yieldKind` is what the
+ * rover mostly gathers there, and `hazard` names the surface danger.
  */
-export function buildSector(seed = SECTOR_SEED) {
-  const rng = makeRng(seed);
-  const names = pickMany(rng, PLANET_NAMES, 32);
-  let nameIdx = 0;
+export const PLANET_TYPES = {
+  gasgiant: {
+    label: 'Ringed Gas Giant', base: '#c98a4b', deep: '#7a4a21', rim: '#ffd9a0',
+    band: '#e8b06a', ground: '#8a5a2e', groundDark: '#5e3c1c', sky: '#2a1608',
+    yieldKind: 'fuelcell', hazard: 'storm', danger: 2, landable: false,
+  },
+  ice: {
+    label: 'Ice World', base: '#a8d8f0', deep: '#4a7fb8', rim: '#ffffff',
+    band: '#d8f2ff', ground: '#cfe9f7', groundDark: '#8fb8d8', sky: '#0a2038',
+    yieldKind: 'ice', hazard: 'blizzard', danger: 1, landable: true,
+  },
+  lava: {
+    label: 'Lava World', base: '#8a3a20', deep: '#2e0d06', rim: '#ff9a3c',
+    band: '#c85a24', ground: '#3a1a10', groundDark: '#1c0a05', sky: '#380d04',
+    yieldKind: 'ore', hazard: 'vent', danger: 3, landable: true,
+  },
+  ocean: {
+    label: 'Ocean World', base: '#2a7fd4', deep: '#0d3a6e', rim: '#9adcff',
+    band: '#4aa8e8', ground: '#1d5e8f', groundDark: '#0e3a5c', sky: '#06283f',
+    yieldKind: 'organics', hazard: 'storm', danger: 1, landable: true,
+  },
+  desert: {
+    label: 'Desert World', base: '#e0b96a', deep: '#9a7434', rim: '#ffe9b0',
+    band: '#cfa64f', ground: '#d9b264', groundDark: '#a37f3a', sky: '#33230a',
+    yieldKind: 'crystal', hazard: 'heat', danger: 2, landable: true,
+  },
+  crystal: {
+    label: 'Crystal World', base: '#7a4fd0', deep: '#341a6e', rim: '#c9a6ff',
+    band: '#9a74e8', ground: '#4a2f86', groundDark: '#2a1850', sky: '#180a38',
+    yieldKind: 'crystal', hazard: 'radiation', danger: 3, landable: true,
+  },
+  jungle: {
+    label: 'Jungle World', base: '#3fae5a', deep: '#14532a', rim: '#b6ffc4',
+    band: '#57c474', ground: '#2c7a40', groundDark: '#17522a', sky: '#07280f',
+    yieldKind: 'organics', hazard: 'spores', danger: 2, landable: true,
+  },
+  barren: {
+    label: 'Barren Rock', base: '#9a958c', deep: '#4c463f', rim: '#e8e2d5',
+    band: '#7d776d', ground: '#6e675e', groundDark: '#453f38', sky: '#1c1a17',
+    yieldKind: 'ore', hazard: 'radiation', danger: 2, landable: true,
+  },
+};
 
-  // Fixed map positions (fractions of the map), so the Galaxy Map always
-  // reads the same way. States: home explored, near ones available, far
-  // ones dangerous, the last one locked until 4 signals are found.
-  const layout = [
-    { mx: 0.16, my: 0.62, state: 'explored', danger: 'Safe' },
-    { mx: 0.34, my: 0.34, state: 'available', danger: 'Safe' },
-    { mx: 0.42, my: 0.72, state: 'available', danger: 'Safe' },
-    { mx: 0.55, my: 0.22, state: 'available', danger: 'Mild' },
-    { mx: 0.62, my: 0.58, state: 'dangerous', danger: 'High' },
-    { mx: 0.72, my: 0.78, state: 'dangerous', danger: 'High' },
-    { mx: 0.80, my: 0.34, state: 'available', danger: 'Mild' },
-    { mx: 0.88, my: 0.62, state: 'dangerous', danger: 'Extreme' },
-    { mx: 0.93, my: 0.16, state: 'locked', danger: 'Unknown' },
+const TYPE_KEYS = Object.keys(PLANET_TYPES);
+
+const SYSTEM_NAMES = [
+  'Aurora Verge', 'Kestrel Deep', 'Vela Crossing', 'Ondine Reach',
+  'Pyralis Gate', 'The Hollow Choir', 'Sable Expanse', 'Ithaca Drift',
+  'Cinder Marches', 'Lumen Hollow', 'Threnody', 'The Starfall Deep',
+];
+
+const PLANET_WORDS = [
+  'Anthem', 'Beryl', 'Cinder', 'Dagger', 'Ember', 'Fable', 'Garnet', 'Harbor',
+  'Iris', 'Juniper', 'Karma', 'Lantern', 'Madrigal', 'Nomad', 'Onyx', 'Pilgrim',
+  'Quill', 'Riddle', 'Sable', 'Talon', 'Umbra', 'Vesper', 'Willow', 'Xenon',
+  'Yonder', 'Zenith', 'Alto', 'Bramble', 'Cobalt', 'Dune', 'Echo', 'Flint',
+  'Gale', 'Hollow', 'Indigo', 'Jasper', 'Kindred', 'Lyric', 'Monolith', 'Nadir',
+  'Opal', 'Parallax', 'Rune', 'Solace', 'Tempest', 'Ulmar', 'Vigil', 'Wraith',
+];
+
+/** What a surface site can be; each kind pays out differently. */
+export const SITE_KINDS = ['ruins', 'crystals', 'samples', 'wreck', 'lifeform', 'signal'];
+
+/** Danger words for the scan panel, indexed by planet danger 0..3. */
+export const DANGER_WORDS = ['Tranquil', 'Uneasy', 'Hazardous', 'Deadly'];
+
+/**
+ * One star system: a star, its planets, an optional station and the local
+ * asteroid fields. `state` is computed by the game as play unfolds:
+ * 'start' | 'available' | 'dangerous' | 'explored' | 'locked'.
+ */
+export function generateSector(seedText) {
+  const rng = new Rng(seedText);
+  const systems = [];
+  const cx = WORLD.w / 2;
+  const cy = WORLD.h / 2;
+
+  // Systems on three rough rings around the sector heart, jittered.
+  const ringDefs = [
+    { count: 1, radius: 0 },
+    { count: 4, radius: 1900 },
+    { count: 4, radius: 3100 },
+    { count: 3, radius: 4050 },
   ];
-  const starColors = ['#ffd27a', '#ff9a5a', '#7ec8f0', '#b48af0', '#ff7a7a', '#ffe9a8', '#8affc8', '#ff8ad8', '#ffffff'];
-
-  const systems = layout.map((spot, i) => {
-    const planetCount = i === 0 ? 3 : randInt(rng, 3, 4);
-    const planets = [];
-    for (let p = 0; p < planetCount; p++) {
-      const type = pick(rng, Object.keys(PLANET_TYPES));
-      const kind = pick(rng, Object.keys(RESOURCE_KINDS));
-      planets.push({
-        id: `p${i}-${p}`,
-        name: names[nameIdx++] || `World ${i}-${p}`,
-        type,
-        systemId: `s${i}`,
-        orbitR: 170 + p * 130 + randFloat(rng, -20, 20),
-        orbitAngle: randFloat(rng, 0, Math.PI * 2),
-        orbitSpeed: randFloat(rng, 0.02, 0.06) * (rng() < 0.5 ? 1 : -1),
-        size: type === 'gas' ? randInt(rng, 64, 84) : randInt(rng, 30, 48),
-        resources: [PLANET_TYPES[type].resources[0], PLANET_TYPES[type].resources[1]],
-        resourceKind: kind,
-        danger: PLANET_TYPES[type].danger,
-        blurb: PLANET_TYPES[type].blurb,
-        signal: false,
-        scanned: false,
-        discovered: false,
-        surfaceSeed: randInt(rng, 1, 999999),
-      });
+  let nameIdx = 0;
+  const placed = [];
+  for (const ring of ringDefs) {
+    for (let i = 0; i < ring.count; i++) {
+      const ang = (i / Math.max(1, ring.count)) * Math.PI * 2 + rng.range(-0.4, 0.4) + ring.radius * 0.001;
+      const r = ring.radius + rng.range(-260, 260);
+      const x = clamp(cx + Math.cos(ang) * r, 700, WORLD.w - 700);
+      const y = clamp(cy + Math.sin(ang) * r, 700, WORLD.h - 700);
+      placed.push({ x, y, ring: ring.radius });
+      nameIdx++;
     }
-    return {
-      id: `s${i}`,
-      name: SYSTEM_NAMES[i],
-      mx: spot.mx,
-      my: spot.my,
-      state: spot.state,
-      danger: spot.danger,
-      starColor: starColors[i],
-      planets,
-      station: i === 0 || i === 3 || i === 6,
-      asteroids: i === 4 || i === 7 || i === 1,
-      radiation: i === 7 || i === 4,
-      explored: i === 0,
-      signalCount: 0,
-    };
-  });
-
-  // Hide the seven Ancient Signals on far-system planets: one each in
-  // systems 3..8, plus one extra in the locked system so the finale matters.
-  const signalHomes = [3, 4, 5, 6, 7, 8, 8];
-  const signals = [];
-  signalHomes.forEach((sysIdx, k) => {
-    const sys = systems[sysIdx];
-    const planet = sys.planets[k % sys.planets.length];
-    planet.signal = true;
-    planet.signalIndex = k + 1;
-    sys.signalCount++;
-    signals.push(planet.id);
-  });
-
-  return { seed, systems, signals };
-}
-
-/** Find a planet anywhere in the sector by id. */
-export function findPlanet(sector, planetId) {
-  for (const sys of sector.systems) {
-    const p = sys.planets.find((pl) => pl.id === planetId);
-    if (p) return { planet: p, system: sys };
   }
-  return null;
+
+  const allPlanets = [];
+  placed.forEach((pos, si) => {
+    const sysRng = rng.fork('system-' + si);
+    const tier = pos.ring === 0 ? 0 : pos.ring <= 2000 ? 1 : pos.ring <= 3200 ? 2 : 3;
+    const system = {
+      id: si,
+      name: SYSTEM_NAMES[si % SYSTEM_NAMES.length],
+      x: pos.x,
+      y: pos.y,
+      tier,
+      starColor: sysRng.pick(['#ffd9a0', '#a8d8ff', '#ffb35c', '#e8f2ff', '#ff9a7d']),
+      starRadius: sysRng.range(26, 40),
+      danger: tier === 0 ? 0 : clamp(tier - 1 + sysRng.int(0, 1), 0, 3),
+      hasStation: si === 0 || sysRng.chance(0.45),
+      visited: si === 0,
+      planets: [],
+      fields: [],
+    };
+    if (system.hasStation) {
+      const a = sysRng.range(0, Math.PI * 2);
+      system.station = {
+        x: system.x + Math.cos(a) * 300,
+        y: system.y + Math.sin(a) * 300,
+        angle: 0,
+        name: system.name + ' Station',
+      };
+    }
+    const planetCount = sysRng.int(3, 5);
+    for (let pi = 0; pi < planetCount; pi++) {
+      const typeKey = pickTypeForTier(sysRng, tier);
+      const type = PLANET_TYPES[typeKey];
+      const orbit = 190 + pi * 150 + sysRng.range(-30, 40);
+      const oa = sysRng.range(0, Math.PI * 2);
+      const planet = {
+        id: allPlanets.length,
+        systemId: si,
+        name: PLANET_WORDS[(si * 5 + pi * 3) % PLANET_WORDS.length] + ' ' + 'ABCDE'[pi],
+        type: typeKey,
+        x: system.x + Math.cos(oa) * orbit,
+        y: system.y + Math.sin(oa) * orbit,
+        radius: typeKey === 'gasgiant' ? sysRng.range(64, 84) : sysRng.range(30, 52),
+        danger: clamp(type.danger + (tier >= 3 ? 1 : 0) + sysRng.int(-1, 0), 0, 3),
+        seed: sysRng.int(1, 0xffffff),
+        scanned: false,
+        landed: false,
+        signalHere: false,
+        signalTaken: false,
+        resources: Math.round(sysRng.range(6, 16) * (1 + tier * 0.3)),
+        sites: [],
+      };
+      planet.sites = makeSites(sysRng.fork('sites-' + planet.id), planet);
+      system.planets.push(planet);
+      allPlanets.push(planet);
+    }
+    const fieldCount = tier === 0 ? 0 : sysRng.int(1, 3);
+    for (let fi = 0; fi < fieldCount; fi++) {
+      const fa = sysRng.range(0, Math.PI * 2);
+      const fd = sysRng.range(420, 760);
+      const field = {
+        x: system.x + Math.cos(fa) * fd,
+        y: system.y + Math.sin(fa) * fd,
+        radius: sysRng.range(120, 210),
+        rocks: [],
+      };
+      const rockRng = sysRng.fork('field-' + si + '-' + fi);
+      for (let ri = 0; ri < 14; ri++) {
+        field.rocks.push({
+          dx: rockRng.range(-field.radius, field.radius) * 0.85,
+          dy: rockRng.range(-field.radius, field.radius) * 0.85,
+          r: rockRng.range(9, 26),
+          spin: rockRng.range(-0.6, 0.6),
+          phase: rockRng.range(0, Math.PI * 2),
+          jag: rockRng.int(6, 9),
+        });
+      }
+      system.fields.push(field);
+    }
+    systems.push(system);
+  });
+
+  // The 7 Ancient Signals: one in the home system, the rest spread across
+  // the outer tiers so the voyage must push further and further out.
+  const signalHosts = chooseSignalHosts(rng, systems, allPlanets);
+  for (const planet of signalHosts) {
+    planet.signalHere = true;
+    const srng = rng.fork('signal-site-' + planet.id);
+    planet.sites.push({
+      kind: 'signal',
+      x: srng.range(0.18, 0.82),
+      y: srng.range(0.6, 0.78),
+      found: false,
+      name: 'Ancient Signal',
+    });
+  }
+
+  return { systems, planets: allPlanets, signalTotal: 7 };
 }
 
-/** Count how many systems have been fully explored. */
-export function exploredSystemCount(sector) {
-  return sector.systems.filter((s) => s.explored).length;
+/** Type weighting by ring tier: calm worlds inside, wild worlds outside. */
+function pickTypeForTier(rng, tier) {
+  const calm = ['ocean', 'ice', 'desert', 'jungle', 'gasgiant'];
+  const wild = ['lava', 'crystal', 'barren', 'gasgiant', 'desert'];
+  const pool = tier <= 1 ? calm.concat(['barren']) : tier === 2 ? calm.concat(wild) : wild.concat(['jungle']);
+  return rng.pick(pool);
+}
+
+/** Surface sites for one planet, laid out across its ground scene. */
+function makeSites(rng, planet) {
+  const type = PLANET_TYPES[planet.type];
+  const sites = [];
+  const count = rng.int(3, 5);
+  const kinds = ['ruins', 'crystals', 'samples', 'wreck', 'lifeform'];
+  for (let i = 0; i < count; i++) {
+    const kind = rng.pick(kinds);
+    sites.push({
+      kind,
+      x: 0.1 + (i / Math.max(1, count - 1)) * 0.8 + rng.range(-0.04, 0.04),
+      y: rng.range(0.6, 0.8),
+      found: false,
+      name: siteName(rng, kind, type),
+    });
+  }
+  return sites;
+}
+
+function siteName(rng, kind, type) {
+  const ruinNames = ['Sunken Obelisk', 'Choir Ruins', 'The Listening Arch', 'Fallen Observatory', 'Gate of Teeth'];
+  const lifeNames = ['Glowcap Grove', 'Whisper Reef', 'Amber Colony', 'The Singing Burrow', 'Sky-Jelly Drift'];
+  if (kind === 'ruins') return rng.pick(ruinNames);
+  if (kind === 'lifeform') return rng.pick(lifeNames);
+  if (kind === 'wreck') return 'Derelict ' + rng.pick(['Hauler', 'Survey Skiff', 'Colony Ark', 'Ore Barge']);
+  if (kind === 'crystals') return type.yieldKind === 'crystal' ? 'Starshard Seam' : 'Crystal Outcrop';
+  return 'Sample Field';
+}
+
+/** Seven signal hosts: home first, then ever deeper systems. */
+function chooseSignalHosts(rng, systems, planets) {
+  const hosts = [];
+  const home = systems[0].planets.filter((p) => PLANET_TYPES[p.type].landable);
+  hosts.push(rng.pick(home));
+  const byTier = [[], [], [], []];
+  for (const s of systems) byTier[s.tier].push(s);
+  const picks = [
+    [byTier[1], 1], [byTier[2], 2], [byTier[3], 2], [byTier[2], 1],
+  ];
+  for (const [tierSystems, n] of picks) {
+    const candidates = rng.shuffled(
+      tierSystems.flatMap((s) => s.planets).filter((p) => PLANET_TYPES[p.type].landable && !hosts.includes(p)),
+    );
+    for (let i = 0; i < n && i < candidates.length; i++) hosts.push(candidates[i]);
+  }
+  // Top up from anywhere landable if a tier ran dry.
+  const rest = rng.shuffled(planets.filter((p) => PLANET_TYPES[p.type].landable && !hosts.includes(p)));
+  while (hosts.length < 7 && rest.length) hosts.push(rest.pop());
+  return hosts.slice(0, 7);
+}
+
+/** System state for the galaxy map, from progress so far. */
+export function systemState(system, signalsFound) {
+  if (system.tier === 3 && signalsFound < 3) return 'locked';
+  if (system.planets.every((p) => p.scanned) && system.visited) return 'explored';
+  if (system.danger >= 2) return 'dangerous';
+  return 'available';
+}
+
+/** Jump fuel cost between two systems. */
+export function jumpCost(a, b) {
+  return Math.max(4, Math.round(dist(a.x, a.y, b.x, b.y) / 260));
 }

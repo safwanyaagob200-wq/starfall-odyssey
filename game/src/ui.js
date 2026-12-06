@@ -1,284 +1,288 @@
-// ui.js — the interface of Starfall Odyssey, drawn as DOM over the canvas.
-// HUD chips, the Captain's Log, scan results, the upgrade shop, missions,
-// inventory, the galaxy map overlay, banners and the title / victory /
-// game-over screens. render.js owns the canvas; this module owns the panels.
-// All text is set with textContent or built from safe data, never from
-// untrusted input.
+// ui.js — the DOM half of the cockpit: the Captain's Log feed, discovery
+// toasts, the scan-results panel, station services (fuel, repairs, cargo
+// sales, the upgrade shop and the mission board), the full-screen log and
+// the title / ending screens. The canvas HUD lives in main.js; everything
+// textual lives here.
 
-import { PLANET_TYPES, RESOURCE_KINDS } from './world.js';
-import { SHIP_UPGRADES, upgradePrice, canBuyUpgrade, cargoUsed, jumpFuelCost } from './ship.js';
-import { missionList, logSummary, sellCargo } from './log.js';
+import { PLANET_TYPES, DANGER_WORDS } from './world.js';
+import { RESOURCES, MISSIONS } from './log.js';
+import { UPGRADES, MAX_UPGRADE_LEVEL } from './ship.js';
 
-const $ = (id) => document.getElementById(id);
-
-function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined) n.textContent = text;
-  return n;
+function el(tag, cls, parent, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (parent) parent.appendChild(node);
+  if (text !== undefined) node.textContent = text;
+  return node;
 }
 
-function barFill(pct, color) {
-  const wrap = el('div', 'bar');
-  const fill = el('div', 'bar-fill');
-  fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
-  fill.style.background = color;
-  wrap.appendChild(fill);
-  return wrap;
-}
+/** All DOM panels and overlays, wired to the game's callbacks. */
+export class Interface {
+  constructor(root, callbacks) {
+    this.cb = callbacks;
+    this.root = root;
 
-/** Refresh the top HUD chips: fuel, hull, credits, signals. */
-export function updateHUD(state) {
-  const { ship, log } = state;
-  $('hudFuel').textContent = `${Math.ceil(ship.fuel)} / ${ship.fuelMax}`;
-  $('hudHull').textContent = `${Math.ceil(ship.hull)} / ${ship.hullMax}`;
-  $('hudCredits').textContent = ship.credits.toLocaleString('en-US');
-  $('hudSignals').textContent = `${log.signalsFound} / 7`;
-  const fuelBar = $('hudFuelBar');
-  if (fuelBar) fuelBar.style.width = `${(ship.fuel / ship.fuelMax) * 100}%`;
-  const hullBar = $('hudHullBar');
-  if (hullBar) hullBar.style.width = `${(ship.hull / ship.hullMax) * 100}%`;
-  const cargo = $('hudCargo');
-  if (cargo) cargo.textContent = `${cargoUsed(ship)} / ${ship.cargoMax}`;
-}
-
-/** The compact Captain's Log docked on the right during flight. */
-export function renderLogDock(state) {
-  const box = $('logDockEntries');
-  if (!box) return;
-  box.innerHTML = '';
-  const entries = state.log.entries.slice(0, 5);
-  if (entries.length === 0) {
-    box.appendChild(el('div', 'log-empty', 'No discoveries yet. Scan a planet to begin your log.'));
+    this.feed = el('div', 'feed', root);
+    this.toastBox = el('div', 'toasts', root);
+    this.prompt = el('div', 'prompt hidden', root);
+    this.scanPanel = el('div', 'scan-panel hidden', root);
+    this.overlay = el('div', 'overlay hidden', root);
+    this.titleScreen = el('div', 'title-screen', root);
+    this.endScreen = el('div', 'end-screen hidden', root);
+    this.scanPlanet = null;
+    this.stationCtx = null;
+    this.buildTitle();
   }
-  for (const e of entries) {
-    const row = el('div', 'log-row');
-    const dot = el('span', 'log-dot ' + e.kind, '●');
-    const main = el('div', 'log-main');
-    main.appendChild(el('div', 'log-title', e.title));
-    main.appendChild(el('div', 'log-text', e.text));
-    const date = el('div', 'log-date', e.date);
-    row.append(dot, main, date);
-    box.appendChild(row);
-  }
-  $('logDockTotal').textContent = `★ Total Discoveries: ${state.log.signalsFound} / 7`;
-}
 
-/** Full-screen Captain's Log: every explored world with its date. */
-export function renderLogScreen(state) {
-  const box = $('logScreenEntries');
-  if (!box) return;
-  box.innerHTML = '';
-  if (state.log.entries.length === 0) {
-    box.appendChild(el('div', 'log-empty', 'Your log is empty. The galaxy is waiting, Captain.'));
-  }
-  for (const e of state.log.entries) {
-    const row = el('div', 'log-screen-row');
-    const icon = el('span', 'log-screen-icon', e.kind === 'signal' ? '◈' : e.kind === 'ruin' ? '🏛' : '🪐');
-    const main = el('div', 'log-main');
-    main.appendChild(el('div', 'log-title', e.title));
-    main.appendChild(el('div', 'log-text', e.text));
-    const date = el('div', 'log-date', e.date);
-    row.append(icon, main, date);
-    box.appendChild(row);
-  }
-  $('logScreenTotal').textContent = logSummary(state.log);
-  const pct = (state.log.signalsFound / 7) * 100;
-  const fill = $('logScreenBarFill');
-  if (fill) fill.style.width = `${pct}%`;
-}
+  // ---- title & endings -------------------------------------------------
 
-/** Scan results panel for a planet: name, type, resources, danger. */
-export function showScan(state, planet) {
-  const type = PLANET_TYPES[planet.type];
-  $('scanName').textContent = planet.name;
-  $('scanType').textContent = `Type: ${type.label}`;
-  $('scanBlurb').textContent = type.blurb;
-  const res = $('scanResources');
-  res.innerHTML = '';
-  for (const r of planet.resources) {
-    res.appendChild(el('div', 'scan-res', '◆ ' + r));
+  buildTitle() {
+    const t = this.titleScreen;
+    el('div', 'title-kicker', t, 'DEEP SURVEY COMMAND PRESENTS');
+    el('h1', 'title-name', t, 'STARFALL ODYSSEY');
+    el('p', 'title-sub', t,
+      'Chart a seeded sector of 12 star systems and 45 strange worlds. Scan, land, ' +
+      'gather, trade — and catalogue all 7 Ancient Signals before fuel or hull runs out.');
+    const controls = el('div', 'title-controls', t);
+    controls.innerHTML =
+      '<span><b>W A S D</b> thrust &amp; strafe</span><span><b>Mouse</b> aim</span>' +
+      '<span><b>Click / Space</b> scan</span><span><b>E</b> land · dock</span>' +
+      '<span><b>M</b> galaxy map</span><span><b>L</b> captain\u2019s log</span><span><b>J</b> missions</span>';
+    const btn = el('button', 'big-button', t, 'BEGIN THE VOYAGE');
+    btn.addEventListener('click', () => {
+      t.classList.add('hidden');
+      this.cb.start();
+    });
   }
-  const danger = $('scanDanger');
-  danger.textContent = `Danger: ${planet.danger}`;
-  danger.className = 'scan-danger ' + planet.danger.toLowerCase();
-  $('scanSignal').style.display = planet.signal && !planet.discovered ? 'block' : 'none';
-  $('scanPanel').classList.remove('hidden');
-  state.scannedPlanet = planet;
-}
 
-/** Upgrade shop at an outpost: one-off upgrades + stat levels with bars. */
-export function showShop(state) {
-  const { ship } = state;
-  $('shopCredits').textContent = ship.credits.toLocaleString('en-US');
-  const grid = $('shopGrid');
-  grid.innerHTML = '';
-  for (const key of ['hull', 'tank', 'scanner']) {
-    const def = SHIP_UPGRADES[key];
-    const owned = ship.upgrades[key] > 0;
-    const card = el('div', 'shop-card' + (owned ? ' owned' : ''));
-    card.appendChild(el('div', 'shop-icon', def.icon));
-    card.appendChild(el('div', 'shop-name', def.name));
-    card.appendChild(el('div', 'shop-desc', owned ? 'Installed ✓' : def.desc));
-    const price = el('div', 'shop-price', owned ? '—' : `◉ ${def.price}`);
-    card.appendChild(price);
-    if (!owned) {
-      const btn = el('button', 'btn btn-buy', 'Buy');
-      btn.disabled = ship.credits < def.price;
-      btn.addEventListener('click', () => state.actions.buyUpgrade(key));
-      card.appendChild(btn);
+  showEnd(win, stats, log) {
+    const s = this.endScreen;
+    s.innerHTML = '';
+    s.classList.remove('hidden');
+    el('div', 'title-kicker', s, win ? 'VOYAGE COMPLETE' : 'VOYAGE ENDED');
+    el('h1', 'title-name', s, win ? 'THE SIGNALS SING TOGETHER' : 'THE STARFALL GOES DARK');
+    el('p', 'title-sub', s, win
+      ? 'All 7 Ancient Signals are catalogued. Somewhere beyond the sector, something ancient has begun to answer.'
+      : 'The Starfall drifts silent among the stars. Her log, at least, survives — and the sector remembers her captain.');
+    const grid = el('div', 'end-stats', s);
+    const rows = [
+      ['Ancient Signals', stats.signalsFound + ' / 7'],
+      ['Planets scanned', String(stats.planetsScanned)],
+      ['Planets landed', String(stats.planetsLanded)],
+      ['Systems visited', String(stats.systemsVisited)],
+      ['Discoveries logged', String(log.discoveries.length)],
+      ['Credits earned', String(stats.creditsEarned)],
+    ];
+    for (const [k, v] of rows) {
+      const row = el('div', 'end-row', grid);
+      el('span', '', row, k);
+      el('b', '', row, v);
     }
-    grid.appendChild(card);
+    const btn = el('button', 'big-button', s, 'SAIL AGAIN');
+    btn.addEventListener('click', () => window.location.reload());
   }
-  const stats = $('shopStats');
-  stats.innerHTML = '';
-  const statKeys = { speed: 'Speed', shield: 'Shield', cargo: 'Cargo', efficiency: 'Fuel Efficiency' };
-  for (const [key, label] of Object.entries(statKeys)) {
-    const lvl = ship.upgrades[key];
-    const price = upgradePrice(ship, key);
-    const row = el('div', 'stat-row');
-    const name = el('div', 'stat-name', `${SHIP_UPGRADES[key].icon} ${label}`);
-    const bars = el('div', 'stat-bars');
-    for (let i = 0; i < 5; i++) {
-      bars.appendChild(el('span', 'stat-pip' + (i < lvl ? ' on' : ''), ''));
+
+  // ---- log feed & toasts ----------------------------------------------
+
+  updateFeed(log) {
+    const items = log.recent(4);
+    this.feed.innerHTML = '';
+    for (const entry of items) {
+      const row = el('div', 'feed-row feed-' + entry.kind, this.feed);
+      el('span', 'feed-date', row, 'SD ' + entry.stardate.toFixed(1));
+      el('span', 'feed-text', row, entry.text);
     }
-    const lvlText = el('div', 'stat-lvl', `Lv.${lvl}`);
-    const btn = el('button', 'btn btn-small', lvl >= 5 ? 'MAX' : `◉ ${price}`);
-    btn.disabled = lvl >= 5 || ship.credits < price;
-    btn.addEventListener('click', () => state.actions.buyUpgrade(key));
-    row.append(name, bars, lvlText, btn);
-    stats.appendChild(row);
   }
-  $('shopPanel').classList.remove('hidden');
-}
 
-/** Missions / challenges panel with progress bars and rewards. */
-export function showMissions(state) {
-  const list = $('missionsList');
-  list.innerHTML = '';
-  for (const m of missionList(state)) {
-    const done = m.progress >= m.target;
-    const row = el('div', 'mission-row' + (done ? ' done' : ''));
-    const icon = el('span', 'mission-icon', m.icon);
-    const main = el('div', 'log-main');
-    main.appendChild(el('div', 'log-title', m.title));
-    main.appendChild(el('div', 'log-text', m.desc));
-    const prog = el('div', 'mission-prog', `${m.progress} / ${m.target}`);
-    const reward = el('div', 'mission-reward', `◉ ${m.reward.toLocaleString('en-US')}`);
-    row.append(icon, main, prog, reward);
-    if (done) row.appendChild(el('span', 'mission-check', '✓'));
-    list.appendChild(row);
+  toast(title, body, gold) {
+    const box = el('div', 'toast' + (gold ? ' toast-gold' : ''), this.toastBox);
+    el('div', 'toast-title', box, title);
+    el('div', 'toast-body', box, body);
+    setTimeout(() => box.classList.add('toast-in'), 20);
+    setTimeout(() => {
+      box.classList.remove('toast-in');
+      setTimeout(() => box.remove(), 450);
+    }, 4600);
   }
-  $('missionsPanel').classList.remove('hidden');
-}
 
-/** Inventory: resource counts and the Add to Cargo (sell) button. */
-export function showInventory(state) {
-  const { ship } = state;
-  const grid = $('invGrid');
-  grid.innerHTML = '';
-  for (const [kind, def] of Object.entries(RESOURCE_KINDS)) {
-    const cell = el('div', 'inv-cell');
-    cell.appendChild(el('div', 'inv-glyph', def.glyph));
-    cell.appendChild(el('div', 'inv-label', def.label));
-    cell.appendChild(el('div', 'inv-count', String(ship.cargo[kind])));
-    cell.appendChild(el('div', 'inv-value', `◉ ${def.value} each`));
-    grid.appendChild(cell);
+  // ---- prompt chip ------------------------------------------------------
+
+  setPrompt(text) {
+    if (!text) {
+      this.prompt.classList.add('hidden');
+      return;
+    }
+    this.prompt.textContent = text;
+    this.prompt.classList.remove('hidden');
   }
-  $('invUsed').textContent = `Cargo: ${cargoUsed(ship)} / ${ship.cargoMax}`;
-  $('invPanel').classList.remove('hidden');
-}
 
-/** Sell the hold and report the earnings. */
-export function sellInventory(state) {
-  const earned = sellCargo(state.ship);
-  showToast(earned > 0 ? `Sold cargo for ◉ ${earned} credits` : 'Cargo hold is empty');
-  showInventory(state);
-  updateHUD(state);
-}
+  // ---- scan panel -------------------------------------------------------
 
-/** Galaxy map overlay: legend + selected-system card. */
-export function showMap(state) {
-  $('mapOverlay').classList.remove('hidden');
-  updateMapCard(state, state.selectedSystem || state.system);
-}
-
-/** Update the info card for the selected system on the map. */
-export function updateMapCard(state, sys) {
-  if (!sys) return;
-  state.selectedSystem = sys;
-  $('mapSysName').textContent = sys.name;
-  $('mapSysState').textContent = sys.state === 'locked' ? '🔒 Locked — find 4 Ancient Signals to open it'
-    : sys.explored ? '✓ Explored' : sys.state === 'dangerous' ? '⚠ Dangerous' : 'Available';
-  $('mapSysState').className = 'map-state ' + sys.state;
-  $('mapSysInfo').textContent = `${sys.planets.length} planets · Danger: ${sys.danger}${sys.station ? ' · Outpost here' : ''}${sys.signalCount ? ` · ◈ ${sys.signalCount} signal${sys.signalCount > 1 ? 's' : ''} hidden` : ''}`;
-  const btn = $('mapExploreBtn');
-  if (sys.id === state.ship.systemId) {
-    btn.textContent = 'You are here';
-    btn.disabled = true;
-  } else if (sys.state === 'locked') {
-    btn.textContent = '🔒 Locked';
-    btn.disabled = true;
-  } else {
-    const cost = jumpFuelCost(state.system, sys);
-    btn.disabled = false;
-    btn.textContent = `Explore →  ⛽ ${cost}`;
+  showScan(planet, canLand) {
+    this.scanPlanet = planet;
+    const type = PLANET_TYPES[planet.type];
+    const p = this.scanPanel;
+    p.innerHTML = '';
+    p.classList.remove('hidden');
+    el('div', 'panel-kicker', p, 'SCAN COMPLETE');
+    el('h2', 'panel-title', p, planet.name);
+    const rows = [
+      ['World type', type.label],
+      ['System', planet.systemName || ''],
+      ['Surface resources', planet.resources + ' units (' + RESOURCES[type.yieldKind].label + ')'],
+      ['Danger', DANGER_WORDS[planet.danger]],
+      ['Signal strength', planet.signalHere && !planet.signalTaken ? 'STRONG — an Ancient Signal sleeps here' : 'None detected'],
+      ['Terrain', type.landable ? 'Landable — rover ready' : 'Gas giant — no surface to land on'],
+    ];
+    for (const [k, v] of rows) {
+      if (!v) continue;
+      const row = el('div', 'kv-row', p);
+      el('span', 'kv-k', row, k);
+      el('span', 'kv-v', row, v);
+    }
+    if (type.landable) {
+      const btn = el('button', 'panel-button', p, planet.landed ? 'LAND AGAIN  [E]' : 'LAND THE ROVER  [E]');
+      btn.disabled = !canLand;
+      btn.addEventListener('click', () => this.cb.land());
+      if (!canLand) el('div', 'panel-note', p, 'Move closer to land.');
+    }
+    const close = el('button', 'panel-button ghost', p, 'Close');
+    close.addEventListener('click', () => this.hideScan());
   }
-}
 
-/** Big centre banner for discoveries and mission completions. */
-export function showBanner(title, sub, rewardText) {
-  const b = $('banner');
-  $('bannerTitle').textContent = title;
-  $('bannerSub').textContent = sub || '';
-  $('bannerReward').textContent = rewardText || '';
-  b.classList.remove('hidden');
-  b.classList.remove('pop');
-  void b.offsetWidth;
-  b.classList.add('pop');
-  clearTimeout(showBanner._t);
-  showBanner._t = setTimeout(() => b.classList.add('hidden'), 3600);
-}
-
-/** Small toast at the bottom of the screen. */
-export function showToast(msg) {
-  const t = $('toast');
-  t.textContent = msg;
-  t.classList.remove('hidden');
-  clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => t.classList.add('hidden'), 2600);
-}
-
-/** Hide every overlay panel. */
-export function hidePanels() {
-  for (const id of ['scanPanel', 'shopPanel', 'missionsPanel', 'invPanel', 'mapOverlay', 'logScreen', 'surfaceBar']) {
-    $(id).classList.add('hidden');
+  hideScan() {
+    this.scanPlanet = null;
+    this.scanPanel.classList.add('hidden');
   }
-}
 
-/** Switch which full screen is visible: title / game / victory / gameover. */
-export function showScreen(name) {
-  for (const id of ['titleScreen', 'victoryScreen', 'gameoverScreen']) {
-    $(id).classList.toggle('hidden', id !== name + 'Screen' && name !== 'game');
+  get scanOpen() {
+    return !this.scanPanel.classList.contains('hidden');
   }
-  if (name === 'game') {
-    $('titleScreen').classList.add('hidden');
-    $('victoryScreen').classList.add('hidden');
-    $('gameoverScreen').classList.add('hidden');
+
+  // ---- overlay panels: station, log, missions ---------------------------
+
+  get overlayOpen() {
+    return !this.overlay.classList.contains('hidden');
   }
-  $('hud').classList.toggle('hidden', name === 'title');
-  $('hints').classList.toggle('hidden', name !== 'game');
-}
 
-/** Victory screen: the full log summary and the 7-signal count. */
-export function showVictory(state) {
-  $('victoryStats').textContent = `Signals ${state.log.signalsFound} / 7 · Worlds logged ${state.log.planetsDiscovered.size} · Credits ${state.ship.credits.toLocaleString('en-US')}`;
-  showScreen('victory');
-}
+  closeOverlay() {
+    this.overlay.classList.add('hidden');
+    this.overlay.innerHTML = '';
+    this.stationCtx = null;
+  }
 
-/** Game over screen, with the reason the run ended. */
-export function showGameOver(state, reason) {
-  $('gameoverReason').textContent = reason;
-  $('gameoverStats').textContent = `Signals ${state.log.signalsFound} / 7 · Worlds logged ${state.log.planetsDiscovered.size}`;
-  showScreen('gameover');
+  openStation(station, ship, hold, board, stats) {
+    this.stationCtx = { station, ship, hold, board, stats };
+    this.renderStation();
+  }
+
+  renderStation() {
+    const { station, ship, hold, board, stats } = this.stationCtx;
+    const o = this.overlay;
+    o.innerHTML = '';
+    o.classList.remove('hidden');
+    const panel = el('div', 'panel station-panel', o);
+    el('div', 'panel-kicker', panel, 'DOCKED — SERVICES & TRADE');
+    el('h2', 'panel-title', panel, station.name);
+    el('div', 'credits-line', panel, 'CREDITS  ' + ship.credits + ' cr');
+
+    const services = el('div', 'shop-grid', panel);
+    const fuelBtn = this.shopButton(services, 'REFUEL', 'Fill the tanks', ship.refuelCost() + ' cr', ship.fuel >= ship.maxFuel - 0.5 || ship.credits < ship.refuelCost());
+    fuelBtn.addEventListener('click', () => { this.cb.refuel(); this.renderStation(); });
+    const repBtn = this.shopButton(services, 'REPAIR HULL', 'Patch every breach', ship.repairCost() + ' cr', ship.hull >= ship.maxHull - 0.5 || ship.credits < ship.repairCost());
+    repBtn.addEventListener('click', () => { this.cb.repair(); this.renderStation(); });
+    const sellBtn = this.shopButton(services, 'SELL CARGO', hold.load() + ' units in hold', '+' + hold.value() + ' cr', hold.load() === 0);
+    sellBtn.addEventListener('click', () => { this.cb.sell(); this.renderStation(); });
+
+    el('h3', 'panel-h', panel, 'UPGRADE SHOP');
+    const shop = el('div', 'shop-grid', panel);
+    for (const track of UPGRADES) {
+      const lvl = ship.level(track.id);
+      const maxed = lvl >= MAX_UPGRADE_LEVEL;
+      const cost = maxed ? '—' : ship.upgradeCost(track) + ' cr';
+      const btn = this.shopButton(shop, track.label + '  ' + '◆'.repeat(lvl) + '◇'.repeat(MAX_UPGRADE_LEVEL - lvl), track.blurb, cost, maxed || ship.credits < ship.upgradeCost(track));
+      btn.addEventListener('click', () => { this.cb.upgrade(track); this.renderStation(); });
+    }
+
+    el('h3', 'panel-h', panel, 'CARGO HOLD  (' + hold.load() + ' / ' + hold.capacity + ')');
+    const cargo = el('div', 'cargo-line', panel);
+    const parts = [];
+    for (const k of Object.keys(hold.goods)) {
+      if (hold.goods[k] > 0) parts.push(RESOURCES[k].label + ' × ' + hold.goods[k]);
+    }
+    cargo.textContent = parts.length ? parts.join('   ·   ') : 'The hold is empty. Land somewhere interesting.';
+    this.renderMissions(panel, board, stats, true);
+    const close = el('button', 'panel-button ghost', panel, 'UNDOCK  [Esc]');
+    close.addEventListener('click', () => this.cb.closePanel());
+  }
+
+  shopButton(parent, title, blurb, cost, disabled) {
+    const btn = el('button', 'shop-button', parent);
+    el('span', 'shop-title', btn, title);
+    el('span', 'shop-blurb', btn, blurb);
+    el('span', 'shop-cost', btn, cost);
+    btn.disabled = disabled;
+    return btn;
+  }
+
+  renderMissions(parent, board, stats, compact) {
+    el('h3', 'panel-h', parent, 'MISSION BOARD');
+    const list = el('div', 'mission-list', parent);
+    for (const m of MISSIONS) {
+      const [have, goal] = m.progress(stats);
+      const done = board.isClaimed(m.id);
+      const row = el('div', 'mission-row' + (done ? ' mission-done' : ''), list);
+      const left = el('div', 'mission-left', row);
+      el('div', 'mission-title', left, (done ? '✓ ' : '') + m.title);
+      if (!compact) el('div', 'mission-brief', left, m.brief);
+      const bar = el('div', 'mission-bar', left);
+      const fill = el('div', 'mission-fill', bar);
+      fill.style.width = Math.min(100, (have / goal) * 100) + '%';
+      const right = el('div', 'mission-right', row);
+      el('div', 'mission-count', right, Math.min(have, goal) + ' / ' + goal);
+      el('div', 'mission-reward', right, done ? 'PAID' : m.reward + ' cr');
+    }
+  }
+
+  openMissions(board, stats) {
+    const o = this.overlay;
+    o.innerHTML = '';
+    o.classList.remove('hidden');
+    const panel = el('div', 'panel', o);
+    el('div', 'panel-kicker', panel, 'DEEP SURVEY COMMAND');
+    el('h2', 'panel-title', panel, 'Mission Board');
+    el('p', 'panel-note', panel, 'Missions pay out automatically the moment they are complete. The Ancient Signals remain the true prize: catalogue all 7 to finish the voyage.');
+    this.renderMissions(panel, board, stats, false);
+    const close = el('button', 'panel-button ghost', panel, 'Close  [Esc]');
+    close.addEventListener('click', () => this.cb.closePanel());
+  }
+
+  openLog(log, stats) {
+    const o = this.overlay;
+    o.innerHTML = '';
+    o.classList.remove('hidden');
+    const panel = el('div', 'panel log-panel', o);
+    el('div', 'panel-kicker', panel, 'THE CAPTAIN\u2019S LOG');
+    el('h2', 'panel-title', panel, 'Discoveries & Record');
+    const sig = el('div', 'signal-line', panel, 'ANCIENT SIGNALS  ' + '◆'.repeat(stats.signalsFound) + '◇'.repeat(7 - stats.signalsFound) + '   ' + stats.signalsFound + ' / 7');
+    sig.classList.add('signal-line');
+    el('h3', 'panel-h', panel, 'DISCOVERIES (' + log.discoveries.length + ')');
+    const disc = el('div', 'log-list', panel);
+    if (!log.discoveries.length) el('div', 'log-empty', disc, 'Nothing yet. The sector is waiting.');
+    for (const d of log.discoveries.slice().reverse()) {
+      const row = el('div', 'log-row', disc);
+      el('span', 'log-name', row, d.name);
+      el('span', 'log-where', row, d.where);
+      el('span', 'log-detail', row, d.detail);
+    }
+    el('h3', 'panel-h', panel, 'SHIP\u2019S RECORD');
+    const rec = el('div', 'log-list', panel);
+    for (const e of log.entries.slice().reverse().slice(0, 26)) {
+      const row = el('div', 'log-row record-row', rec);
+      el('span', 'log-date', row, 'SD ' + e.stardate.toFixed(1));
+      el('span', 'log-text', row, e.text);
+    }
+    const close = el('button', 'panel-button ghost', panel, 'Close  [Esc]');
+    close.addEventListener('click', () => this.cb.closePanel());
+  }
 }

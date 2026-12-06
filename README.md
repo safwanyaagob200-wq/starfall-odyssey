@@ -73,3 +73,15 @@ main.ts             hands the game in: copies game/ + screenshots/, writes dossi
 ```
 
 Vanilla canvas + DOM, no libraries, no network requests. Licensed MIT.
+
+## V2 — the deep-sector rebuild
+
+Rebuilt richer for the later rounds: **12 star systems and 45+ worlds in 8
+painted types** (jungle and barren worlds join the original six), a
+three-layer parallax starfield with nebulae, cached per-planet portraits
+with atmosphere rims, rotating asteroid fields and blinking stations.
+Depth grew too: a costed **upgrade shop** (engine, scanner, plating, hold,
+shield), an **8-mission board** that pays out on completion, cargo you
+gather, haul and sell, jump fuel that makes every route a decision — and
+**random deep-space events**: solar storms to ride out, distress beacons
+to answer, and derelicts to salvage.

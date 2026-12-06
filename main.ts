@@ -1,28 +1,20 @@
-// main.ts — Starfall Odyssey's hand-in program (Node 22, stdlib only).
-// Copies game/ and screenshots/ from beside this file to /output (or
-// $MAKEFUN_OUTPUT_DIR) and writes /output/dossier.json with the vendored
-// make.fun library, exactly as the competition's kit contract requires.
-// Run locally: mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// Starfall Odyssey — hand-in program (Node 22, standard library only).
+// Copies game/ and screenshots/ from this repository into the output
+// directory and writes dossier.json there with the kit's buildDossier,
+// so the judge receives exactly the bytes the vendored library produces.
+// Outside the grader, MAKEFUN_OUTPUT_DIR names the output directory:
+//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
 
-const here = fileURLToPath(new URL('.', import.meta.url));
-const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const repoDir = fileURLToPath(new URL('.', import.meta.url));
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-mkdirSync(out, { recursive: true });
-cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
-if (existsSync(join(here, 'screenshots'))) {
-  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
-}
-
-// The scorer's own caps: only text_max_bytes shapes the dossier bytes; the
-// others refuse an entry the scorer would refuse (more than 4 screenshots
-// or one over 256 KiB; more than 993 files in game/ or 48 MiB of game
-// files in all).
+// The scorer's caps, as the kit documents them: the dossier text cap shapes
+// the bytes; the rest refuse anything the gate itself would refuse.
 const caps: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
@@ -31,12 +23,18 @@ const caps: DossierCaps = {
   game_path_max_bytes: 1000,
 };
 
+mkdirSync(outDir, { recursive: true });
+cpSync(join(repoDir, 'game'), join(outDir, 'game'), { recursive: true });
+if (existsSync(join(repoDir, 'screenshots'))) {
+  cpSync(join(repoDir, 'screenshots'), join(outDir, 'screenshots'), { recursive: true });
+}
+
 try {
-  writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
-  console.log(`dossier.json written to ${out}`);
+  const dossier = buildDossier(outDir, caps);
+  writeFileSync(join(outDir, 'dossier.json'), dossier);
 } catch (err) {
   if (err instanceof DossierError) {
-    console.error(`main.ts: no dossier.json written: ${err.message}`);
+    console.error('main.ts: buildDossier refuses this entry: ' + err.message);
     process.exitCode = 1;
   } else {
     throw err;

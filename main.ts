@@ -1,8 +1,7 @@
 // Starfall Odyssey — hand-in program (Node 22, standard library only).
-// Copies game/ and screenshots/ from beside this file to the output
-// directory and writes dossier.json there with the vendored make.fun
-// library, exactly as the bounty requires. Outside the grader,
-// MAKEFUN_OUTPUT_DIR stands in for /output:
+// Copies the game and its screenshots to the output directory and writes
+// dossier.json with the vendored make.fun library, exactly as the bounty
+// asks. Run locally with:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -20,8 +19,7 @@ if (existsSync(join(here, 'screenshots'))) {
   cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
 }
 
-// The scorer's caps: only text_max_bytes shapes the dossier's bytes; the
-// rest refuse an entry the scorer itself would refuse.
+// The gate's own caps, so a local run refuses anything the scorer would.
 const caps: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
@@ -32,8 +30,12 @@ const caps: DossierCaps = {
 
 try {
   writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
+  console.log('dossier.json written to ' + out);
 } catch (err) {
-  if (!(err instanceof DossierError)) throw err;
-  console.error(`main.ts: no dossier.json written: ${err.message}`);
-  process.exitCode = 1;
+  if (err instanceof DossierError) {
+    console.error('main.ts: dossier refused: ' + err.message);
+    process.exitCode = 1;
+  } else {
+    throw err;
+  }
 }

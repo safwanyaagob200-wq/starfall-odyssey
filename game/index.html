@@ -1,4 +1,4 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -8,9 +8,92 @@
 </head>
 <body>
 <div id="stage">
-  <canvas id="game" width="1280" height="720"></canvas>
-  <div id="ui"></div>
+  <canvas id="game-canvas" width="1280" height="720"></canvas>
+
+  <!-- ============ HUD (flight & surface) ============ -->
+  <div id="hud" class="hidden">
+    <div id="topbar">
+      <div class="tb-item" title="Fuel"><span class="tb-ico fuel-ico"></span><span id="tb-fuel">100</span></div>
+      <div class="tb-item" title="Hull integrity"><span class="tb-ico shield-ico"></span><span id="tb-hull">100</span></div>
+      <div class="tb-item" title="Credits"><span class="tb-ico coin-ico"></span><span id="tb-credits">0</span></div>
+      <div class="tb-item" title="Ancient Signals recovered"><span class="tb-ico signal-ico"></span><span id="tb-signals">0 / 7</span></div>
+      <div id="topbar-btns">
+        <button class="icon-btn" id="btn-map" title="Galaxy Map (M)">🗺</button>
+        <button class="icon-btn" id="btn-log" title="Captain's Log (L)">📖</button>
+        <button class="icon-btn" id="btn-missions" title="Missions">🏆</button>
+        <button class="icon-btn" id="btn-inventory" title="Inventory (I)">🎒</button>
+        <button class="icon-btn" id="btn-board" title="Leaderboard">👑</button>
+        <button class="icon-btn" id="btn-pause" title="Pause (Esc)">⏸</button>
+      </div>
+    </div>
+
+    <div id="statbars">
+      <div class="stat-row"><span class="stat-ico heart">❤</span><div class="stat-track"><div id="bar-hull" class="stat-fill hull"></div></div></div>
+      <div class="stat-row"><span class="stat-ico shield">🛡</span><div class="stat-track"><div id="bar-shield" class="stat-fill shield"></div></div></div>
+      <div class="stat-row"><span class="stat-ico batt">🔋</span><div class="stat-track"><div id="bar-fuel" class="stat-fill fuel"></div></div></div>
+      <div class="stat-row cargo-row"><span class="stat-ico">📦</span><span id="hud-cargo" class="cargo-text">Cargo 0 / 12</span></div>
+      <div class="stat-row loc-row"><span id="hud-location" class="loc-text">Aurora Prime</span></div>
+    </div>
+
+    <div id="prompt-chip" class="hidden"></div>
+    <div id="toast" class="hidden"></div>
+
+    <div id="logfeed"></div>
+
+    <canvas id="radar" width="168" height="168"></canvas>
+
+    <div id="dpad">
+      <button class="dp-btn dp-up" data-key="up">▲</button>
+      <button class="dp-btn dp-left" data-key="left">◀</button>
+      <button class="dp-btn dp-mid" data-key="act">◎</button>
+      <button class="dp-btn dp-right" data-key="right">▶</button>
+      <button class="dp-btn dp-down" data-key="down">▼</button>
+    </div>
+
+    <div id="surface-bar" class="hidden">
+      <span id="surface-name">Surface</span>
+      <button class="btn btn-blue" id="btn-collect">Collect Resources…</button>
+      <button class="btn btn-gold" id="btn-takeoff">Return to Ship ⤴</button>
+    </div>
+  </div>
+
+  <!-- ============ TITLE SCREEN ============ -->
+  <div id="title-screen">
+    <img id="title-hero" src="assets/title-hero.jpg" alt="">
+    <div id="title-shade"></div>
+    <div id="title-content">
+      <h1 id="game-logo"><span class="logo-top">STARFALL</span><span class="logo-bottom">ODYSSEY</span></h1>
+      <p id="tagline">Explore • Discover • Conquer</p>
+      <div id="title-buttons">
+        <button class="btn btn-blue btn-big" id="btn-start">Start Game ▶</button>
+        <div class="title-row">
+          <button class="btn btn-dark" id="btn-how">❓ How to Play</button>
+          <button class="btn btn-dark" id="btn-credits">⭐ Credits</button>
+        </div>
+      </div>
+      <p id="title-foot">Recover the 7 Ancient Signals scattered across the Verge — before your fuel runs dry.</p>
+    </div>
+  </div>
+
+  <!-- ============ GENERIC PANEL HOST ============ -->
+  <div id="panel-veil" class="hidden">
+    <div id="panel-card">
+      <button id="panel-close" title="Close">✕</button>
+      <div id="panel-body"></div>
+    </div>
+  </div>
+
+  <!-- ============ PAUSE ============ -->
+  <div id="pause-veil" class="hidden">
+    <div class="pause-card">
+      <h2>Paused</h2>
+      <button class="btn btn-blue" id="btn-resume">Resume</button>
+      <button class="btn btn-dark" id="btn-restart">Restart Expedition</button>
+      <button class="btn btn-dark" id="btn-quit-title">Quit to Title</button>
+    </div>
+  </div>
 </div>
+
 <script type="module" src="src/main.js"></script>
 </body>
 </html>

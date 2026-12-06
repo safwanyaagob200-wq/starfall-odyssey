@@ -99,3 +99,17 @@ medallions, the segmented-bar **Upgrade Your Ship** screen, the three
 by discoveries, and the three-star **Discovery Complete!** victory
 screen. Same proven loop underneath — 12 systems, 46 worlds in 8 painted
 types, 7 Ancient Signals — wearing the board's navy, cyan and gold.
+
+## V4 — the painted-art edition
+
+The board's look, painted for real this time: V4 embeds original painted
+artwork as game assets — a glossy key-art **title screen**, a spiral
+**galaxy** behind the map, a top-down painted **ship sprite**, and nine
+painted **planet portraits** (gas giant, ice, lava, ocean, desert,
+crystal, jungle, barren, and the rare gilded ring world) that appear
+everywhere a world does: in flight, on the Galaxy Map, in Scan Results,
+in the Captain's Log and hanging in the sky of its own surface. The loop
+deepened again: an **Aegis shield** that drinks hits and recharges in
+calm sky, **46 worlds across 12 systems**, costed jumps, a five-track
+upgrade shop, 7 missions, 3 challenges, a rival-captain leaderboard —
+and the same 7 Ancient Signals waiting in the far dark.
